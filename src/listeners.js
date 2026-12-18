@@ -114,6 +114,19 @@ async function favorites(db, id) {
   ).bind(id).all();
   return (results || []).map(row => row.track_id);
 }
+function safeDecode(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+function cleanRouteId(raw) {
+  const value = safeDecode(raw);
+  if (!value || value.includes('..') || value.includes('\0') || value.startsWith('/')) return '';
+  return value;
+}
 function cleanPlaylistTitle(value) {
   if (typeof value !== 'string') return '';
   const title = value.trim().replace(/\s+/g, ' ');
@@ -242,7 +255,8 @@ export async function handleListener(request, env, url) {
     return json({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });
   }
   if (savedAlbum) {
-    const albumId = decodeURIComponent(savedAlbum[1]);
+    const albumId = cleanRouteId(savedAlbum[1]);
+    if (!albumId) return fail('Álbum no válido.', 400);
     if (method === 'PUT') {
       const result = await db.prepare(`
         INSERT OR IGNORE INTO listener_saved_albums(listener_id, album_id, added_at)
@@ -267,7 +281,8 @@ export async function handleListener(request, env, url) {
     return json({ playlist: { id, title, created_at: now, updated_at: now, track_ids: [] } }, 201);
   }
   if (playlistItem) {
-    const playlistId = decodeURIComponent(playlistItem[1]);
+    const playlistId = cleanRouteId(playlistItem[1]);
+    if (!playlistId) return fail('Lista no válida.', 400);
     const own = await db.prepare('SELECT id, title, created_at FROM listener_playlists WHERE id=? AND listener_id=?').bind(playlistId, account.id).first();
     if (!own) return fail('Lista no encontrada.', 404);
     if (method === 'PUT') {
@@ -283,8 +298,9 @@ export async function handleListener(request, env, url) {
     return json({ ok: true });
   }
   if (playlistTrack) {
-    const playlistId = decodeURIComponent(playlistTrack[1]);
-    const trackId = decodeURIComponent(playlistTrack[2]);
+    const playlistId = cleanRouteId(playlistTrack[1]);
+    const trackId = cleanRouteId(playlistTrack[2]);
+    if (!playlistId || !trackId) return fail('Identificador no válido.', 400);
     const own = await db.prepare('SELECT id FROM listener_playlists WHERE id=? AND listener_id=?').bind(playlistId, account.id).first();
     if (!own) return fail('Lista no encontrada.', 404);
     const now = Date.now();

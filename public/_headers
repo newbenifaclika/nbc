@@ -1,3 +1,7 @@
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
 /manifest.webmanifest
   Cache-Control: no-cache
 /sw.js
@@ -5,4 +9,12 @@
 /app.js
   Cache-Control: no-cache
 /app.css
+  Cache-Control: no-cache
+/audio-runtime.js
+  Cache-Control: no-cache
+/playback-tools.js
+  Cache-Control: no-cache
+/album-draft.js
+  Cache-Control: no-cache
+/theme.js
   Cache-Control: no-cache

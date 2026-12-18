@@ -11,14 +11,14 @@ class Audio {
  addEventListener(type,handler){(this.events[type]||=[]).push(handler)}
  emit(type){for(const fn of this.events[type]||[])fn()}
  play(){this.calls.push('play:'+this.src);this.paused=false;if(this.playFailure)return Promise.reject(this.playFailure);return Promise.resolve()}
- pause(){this.paused=true;this.emit('pause')}
+ pause(){this.paused=true;this.calls.push('pause');this.emit('pause')}
  load(){this.calls.push('load')}
- removeAttribute(){this._src=''}
+ removeAttribute(name){this.calls.push('removeAttribute:'+name);this._src=''}
 }
 function setup(options={}){
- const audio=new Audio(),states=[],problems=[],timers=new Map(),warmer=new Audio();let nextTimer=0,online=true;
- const runtime=new Runtime({audio,onState:s=>states.push(s),onProblem:p=>problems.push(p),createAudio:()=>warmer,isOnline:()=>online,setTimer:fn=>{timers.set(++nextTimer,fn);return nextTimer},clearTimer:id=>timers.delete(id),...options});
- return{audio,runtime,states,problems,warmer,timers,setOnline:value=>online=value,runTimer(){const [id,fn]=[...timers][0];timers.delete(id);fn()}};
+ const audio=new Audio(),states=[],problems=[],timers=new Map(),timerDelays=[],warmer=new Audio();let nextTimer=0,online=true;
+ const runtime=new Runtime({audio,onState:s=>states.push(s),onProblem:p=>problems.push(p),createAudio:()=>warmer,isOnline:()=>online,setTimer:(fn,ms)=>{timers.set(++nextTimer,fn);timerDelays.push(ms);return nextTimer},clearTimer:id=>timers.delete(id),...options});
+ return{audio,runtime,states,problems,warmer,timers,timerDelays,setOnline:value=>online=value,runTimer(){const [id,fn]=[...timers][0];timers.delete(id);fn()}};
 }
 test('source and play are started synchronously before UI callbacks or promises',async()=>{
  const audio=new Audio(),order=audio.calls;const runtime=new Runtime({audio,onState:()=>order.push('ui'),isOnline:()=>true});
@@ -75,4 +75,49 @@ test('unsupported media advances immediately when a playlist handler is provided
 });
 test('a late error event cleared by a newer source cannot restart that source',async()=>{
  const s=setup();await s.runtime.select('/media/new.mp3');s.audio.error=null;s.audio.emit('error');assert.equal(s.timers.size,0);
+});
+test('track-to-track transitions replace audio.src directly without removeAttribute, load, or pause',async()=>{
+ const s=setup();s.runtime.onEnded=()=>s.runtime.select('/media/three.mp3');
+ await s.runtime.select('/media/one.mp3');
+ s.audio.calls.length=0;
+ await s.runtime.select('/media/two.mp3');
+ assert.deepEqual(s.audio.calls,['src:/media/two.mp3','play:/media/two.mp3']);
+ s.audio.calls.length=0;s.audio.ended=true;s.audio.paused=true;s.audio.emit('ended');
+ await Promise.resolve();
+ assert.deepEqual(s.audio.calls,['src:/media/three.mp3','play:/media/three.mp3']);
+});
+test('stalled during active chunked playback does not reload src, and frozen paused playback tries play() before reloading',async()=>{
+ for(const readyState of [2,undefined]){
+  const s=setup();await s.runtime.select('/media/one.mp3');
+  s.audio.calls.length=0;s.audio.readyState=readyState;s.audio.currentTime=10;
+  s.audio.emit('stalled');
+  assert.equal(s.timers.size,1);assert.equal(s.timerDelays[0],8000);assert.equal(s.runtime.buffering,true);
+  s.audio.currentTime=12;s.runTimer();
+  assert.deepEqual(s.audio.calls,[]);assert.equal(s.runtime.buffering,false);assert.equal(s.timers.size,0);
+ }
+ const frozen=setup();await frozen.runtime.select('/media/one.mp3');
+ frozen.audio.calls.length=0;frozen.audio.readyState=2;frozen.audio.currentTime=25;frozen.audio.paused=true;
+ frozen.audio.emit('stalled');
+ assert.equal(frozen.timerDelays[0],8000);
+ frozen.runTimer();
+ await Promise.resolve();
+ assert.deepEqual(frozen.audio.calls,['play:/media/one.mp3']);
+ assert.equal(frozen.timers.size,1);assert.equal(frozen.timerDelays[1],2500);
+ frozen.audio.paused=true;frozen.runTimer();
+ await Promise.resolve();
+ assert.deepEqual(frozen.audio.calls,['play:/media/one.mp3','src:/media/one.mp3','play:/media/one.mp3']);
+ frozen.audio.emit('loadedmetadata');assert.equal(frozen.audio.currentTime,25);
+});
+test('nearEnd pause 0.75s before duration does not prematurely clear wanted before ended',async()=>{
+ const s=setup();s.runtime.onEnded=()=>s.runtime.select('/media/two.mp3');
+ await s.runtime.select('/media/one.mp3');
+ s.audio.duration=180;s.audio.currentTime=179.25;s.audio.ended=false;s.audio.paused=true;
+ s.audio.emit('pause');
+ assert.equal(s.runtime.wanted,true);
+ s.audio.ended=true;s.audio.emit('ended');
+ assert.equal(s.audio.src,'/media/two.mp3');
+ const mid=setup();await mid.runtime.select('/media/one.mp3');
+ mid.audio.duration=180;mid.audio.currentTime=170;mid.audio.ended=false;mid.audio.paused=true;
+ mid.audio.emit('pause');
+ assert.equal(mid.runtime.wanted,false);
 });

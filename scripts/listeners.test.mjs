@@ -89,3 +89,19 @@ test('account throttling rejects before database work',opt,async()=>{
   assert.equal(r.status,429);
   assert.equal(env.sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='listener_accounts'").get().n,0);
 });
+
+test('malformed percent-encoding in listener routes returns 400 instead of 500',opt,async()=>{
+  const env=testEnvironment();addTrack(env,'demo-track');const a=await register(env,'bad_uri_user');
+  const created=await req(env,'/api/listener/playlists','POST',{title:'Lista'},a.cookie);
+  assert.equal(created.status,201);
+  const plId=(await created.json()).playlist.id;
+
+  assert.equal((await req(env,'/api/listener/albums/%ZZ','PUT',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,'/api/listener/albums/%ZZ','DELETE',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,'/api/listener/albums/..','PUT',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,'/api/listener/playlists/%ZZ','PUT',{title:'Nueva'},a.cookie)).status,400);
+  assert.equal((await req(env,'/api/listener/playlists/%ZZ','DELETE',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,'/api/listener/playlists/%ZZ/tracks/demo-track','PUT',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,`/api/listener/playlists/${plId}/tracks/%ZZ`,'PUT',undefined,a.cookie)).status,400);
+  assert.equal((await req(env,`/api/listener/playlists/${plId}/tracks/%ZZ`,'DELETE',undefined,a.cookie)).status,400);
+});

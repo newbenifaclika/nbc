@@ -7,10 +7,10 @@ function db(){
   if(database)return database;
   database=new Promise((resolve,reject)=>{
     const request=indexedDB.open('nbc-upload-drafts',1);
-    const timer=setTimeout(()=>reject(new Error('Draft storage unavailable')),5000);
+    const timer=setTimeout(()=>{database=null;reject(new Error('Draft storage unavailable'))},5000);
     request.onupgradeneeded=()=>request.result.createObjectStore('drafts');
     request.onsuccess=()=>{clearTimeout(timer);resolve(request.result)};
-    request.onerror=request.onblocked=()=>{clearTimeout(timer);reject(request.error||new Error('Draft storage unavailable'))};
+    request.onerror=request.onblocked=()=>{clearTimeout(timer);database=null;reject(request.error||new Error('Draft storage unavailable'))};
   });
   return database;
 }
@@ -23,7 +23,8 @@ async function transaction(mode,action){
   });
 }
 function metadata(draft){
-  return {...draft,cover:{...draft.cover,file:null},rows:draft.rows.map(row=>({...row,file:null})),filesStored:false};
+  const rows=Array.isArray(draft?.rows)?draft.rows:[];
+  return {...draft,cover:{...(draft?.cover||{}),file:null},rows:rows.map(row=>({...row,file:null})),filesStored:false};
 }
 function valid(value){return value?.version===1&&typeof value.id==='string'&&Array.isArray(value.rows)&&value.rows.length<=50}
 async function read(){

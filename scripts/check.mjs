@@ -16,6 +16,8 @@ const checks=[
   ['Storage guard enabled',/STORAGE_SOFT_LIMIT_BYTES/.test(worker)],
   ['Progressive song rendering',/SONGS_PAGE=50/.test(js)],
   ['Media Session enabled',/mediaSession/.test(js)],
+  ['Media responses omit Vary: Range',!/headers\.set\(\s*['"]Vary['"]\s*,\s*['"]Range['"]\s*\)/.test(worker)],
+  ['No askConfirm typo in frontend',!/\baskConfirm\b/.test(js)],
 ];
 let failed=0;for(const [name,ok] of checks){console.log(`${ok?'✓':'✗'} ${name}`);if(!ok)failed++}
 const forbidden=[];for(const file of fs.readdirSync(path.join(root,'public'))){if(/\.(mp3|wav|m4a|ogg|jpe?g|png|webp)$/i.test(file))forbidden.push(file)}

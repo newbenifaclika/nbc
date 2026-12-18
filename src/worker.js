@@ -93,6 +93,9 @@ export default {
 async function handleApi(request, env, url) {
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) {
+    return json({ error: 'Solicitud no autorizada.' }, 403);
+  }
 
   if (path === '/api/health' && method === 'GET') {
     return json({ ok: true, service: 'new-benifaclika-cloudflare', database: 'D1', media: 'R2' });
@@ -106,7 +109,13 @@ async function handleApi(request, env, url) {
   if (path === '/api/auth/logout' && method === 'POST') return logout();
   if (path === '/api/bootstrap' && method === 'GET') return bootstrap(env);
   const playMatch = path.match(/^\/api\/tracks\/([^/]+)\/play$/);
-  if (playMatch && method === 'POST') return recordTrackPlay(env, decodeURIComponent(playMatch[1]));
+  if (playMatch && method === 'POST') {
+    const trackId = safeDecode(playMatch[1]);
+    if (!trackId || trackId.includes('..') || trackId.includes('\0') || trackId.startsWith('/')) {
+      return json({ error: 'ID no válido.' }, 400);
+    }
+    return recordTrackPlay(env, trackId);
+  }
 
   const authenticated = await isAuthenticated(request, env);
   if (!authenticated) return json({ error: 'Inicia sesión para editar.' }, 401);
@@ -121,18 +130,33 @@ async function handleApi(request, env, url) {
 
   if (path === '/api/tracks' && method === 'POST') return createTrack(request, env);
   const trackMatch = path.match(/^\/api\/tracks\/([^/]+)$/);
-  if (trackMatch && method === 'PUT') return updateTrack(request, env, decodeURIComponent(trackMatch[1]));
-  if (trackMatch && method === 'DELETE') return deleteTrack(env, decodeURIComponent(trackMatch[1]));
+  if (trackMatch && (method === 'PUT' || method === 'DELETE')) {
+    const trackId = safeDecode(trackMatch[1]);
+    if (!trackId || trackId.includes('..') || trackId.includes('\0') || trackId.startsWith('/')) {
+      return json({ error: 'ID no válido.' }, 400);
+    }
+    return method === 'PUT' ? updateTrack(request, env, trackId) : deleteTrack(env, trackId);
+  }
 
   if (path === '/api/albums' && method === 'POST') return createAlbum(request, env);
   const albumMatch = path.match(/^\/api\/albums\/([^/]+)$/);
-  if (albumMatch && method === 'PUT') return updateAlbum(request, env, decodeURIComponent(albumMatch[1]));
-  if (albumMatch && method === 'DELETE') return deleteAlbum(env, decodeURIComponent(albumMatch[1]));
+  if (albumMatch && (method === 'PUT' || method === 'DELETE')) {
+    const albumId = safeDecode(albumMatch[1]);
+    if (!albumId || albumId.includes('..') || albumId.includes('\0') || albumId.startsWith('/')) {
+      return json({ error: 'ID no válido.' }, 400);
+    }
+    return method === 'PUT' ? updateAlbum(request, env, albumId) : deleteAlbum(env, albumId);
+  }
 
   if (path === '/api/artists' && method === 'POST') return createArtist(request, env);
   const artistMatch = path.match(/^\/api\/artists\/(.+)$/);
-  if (artistMatch && method === 'PUT') return updateArtist(request, env, decodeURIComponent(artistMatch[1]));
-  if (artistMatch && method === 'DELETE') return deleteArtist(request, env, decodeURIComponent(artistMatch[1]));
+  if (artistMatch && (method === 'PUT' || method === 'DELETE')) {
+    const name = safeDecode(artistMatch[1]);
+    if (!name || name.includes('\0')) {
+      return json({ error: 'Artista no válido.' }, 400);
+    }
+    return method === 'PUT' ? updateArtist(request, env, name) : deleteArtist(request, env, name);
+  }
 
   return json({ error: 'Ruta no encontrada.' }, 404);
 }
@@ -337,6 +361,7 @@ async function uploadFile(request, env, url) {
     }, 507);
   }
 
+  if (!request.body) return json({ error: 'Falta el cuerpo del archivo.' }, 400);
   const object = await env.MEDIA.put(key, request.body, {
     httpMetadata: {
       contentType,
@@ -345,13 +370,17 @@ async function uploadFile(request, env, url) {
     customMetadata: { originalName: original },
   });
   if (!object) return json({ error: 'R2 no pudo guardar el archivo.' }, 500);
-  await setStorageBytes(env, used + fileSize);
-  return json({ key, size: fileSize, url: `/media/${encodeKey(key)}` });
+  const rawSize = Number(object?.size ?? fileSize);
+  const storedSize = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : fileSize;
+  await setStorageBytes(env, used + storedSize);
+  return json({ key, size: storedSize, url: `/media/${encodeKey(key)}` });
 }
 
 async function deleteFileEndpoint(env, url) {
-  const key = url.searchParams.get('key');
-  if (!key) return json({ error: 'Falta key.' }, 400);
+  const rawKey = url.searchParams.get('key');
+  if (!rawKey) return json({ error: 'Falta key.' }, 400);
+  const key = cleanKey(rawKey);
+  if (!key) return json({ error: 'Key no válida.' }, 400);
   const inUse = await fileIsReferenced(env, key);
   if (inUse) return json({ error: 'El archivo sigue en uso por la biblioteca.' }, 409);
   await deleteR2Object(env, key);
@@ -376,6 +405,36 @@ function mimeFromKey(key) {
   }[ext] || '';
 }
 
+function matchesIfRange(ifRangeHeader, object) {
+  const raw = String(ifRangeHeader || '').trim();
+  if (!raw || !object) return false;
+  if (raw.startsWith('W/') || raw.startsWith('w/')) return false;
+  const unquote = v => {
+    const s = String(v || '').trim();
+    return s.startsWith('"') && s.endsWith('"') && s.length >= 2 ? s.slice(1, -1) : s;
+  };
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    const target = raw.slice(1, -1);
+    const httpEtag = String(object.httpEtag || '').trim();
+    if (httpEtag && !httpEtag.startsWith('W/') && !httpEtag.startsWith('w/') && unquote(httpEtag) === target) return true;
+    const etag = String(object.etag || '').trim();
+    if (etag && !etag.startsWith('W/') && !etag.startsWith('w/') && unquote(etag) === target) return true;
+    return false;
+  }
+  const parsedDate = Date.parse(raw);
+  if (Number.isFinite(parsedDate) && object.uploaded) {
+    const uploadedMs = new Date(object.uploaded).getTime();
+    if (Number.isFinite(uploadedMs)) {
+      return Math.floor(uploadedMs / 1000) === Math.floor(parsedDate / 1000);
+    }
+  }
+  const httpEtag = String(object.httpEtag || '').trim();
+  if (httpEtag && !httpEtag.startsWith('W/') && !httpEtag.startsWith('w/') && unquote(httpEtag) === raw) return true;
+  const etag = String(object.etag || '').trim();
+  if (etag && !etag.startsWith('W/') && !etag.startsWith('w/') && unquote(etag) === raw) return true;
+  return false;
+}
+
 async function handleMedia(request, env, url) {
   if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', { status: 405 });
   const key = decodeKey(url.pathname.slice('/media/'.length));
@@ -393,27 +452,33 @@ async function handleMedia(request, env, url) {
     }
     headers.set('ETag', object.httpEtag);
     headers.set('Accept-Ranges', 'bytes');
-    headers.set('Vary', 'Range');
     headers.set('Content-Length', String(object.size));
     headers.set('Cache-Control', headers.get('Cache-Control') || 'public, max-age=31536000, immutable');
     return new Response(null, { status: 200, headers });
   }
 
   const hasRange = request.headers.has('Range');
+  let useRange = hasRange;
+  if (hasRange && request.headers.has('If-Range')) {
+    const headObj = await env.MEDIA.head(key);
+    if (!headObj) return new Response('Not Found', { status: 404 });
+    useRange = matchesIfRange(request.headers.get('If-Range'), headObj);
+  }
   let object;
   try {
-    object = hasRange
+    object = useRange
       ? await env.MEDIA.get(key, { range: request.headers })
-      : await env.MEDIA.get(key, { onlyIf: request.headers });
+      : hasRange
+        ? await env.MEDIA.get(key)
+        : await env.MEDIA.get(key, { onlyIf: request.headers });
   } catch (err) {
-    if (hasRange && /10039|invalid.*range|range not satisfiable/i.test(String(err?.message || err))) {
+    if (useRange && /10039|invalid.*range|range not satisfiable/i.test(String(err?.message || err))) {
       const headObj = await env.MEDIA.head(key).catch(() => null);
       return new Response(null, {
         status: 416,
         headers: {
           'Content-Range': `bytes */${headObj ? headObj.size : '*'}`,
           'Accept-Ranges': 'bytes',
-          'Vary': 'Range',
         },
       });
     }
@@ -425,7 +490,6 @@ async function handleMedia(request, env, url) {
     const condHeaders = new Headers();
     condHeaders.set('ETag', object.httpEtag);
     condHeaders.set('Accept-Ranges', 'bytes');
-    condHeaders.set('Vary', 'Range');
     condHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
     const condStatus = (request.headers.has('If-Match') || request.headers.has('If-Unmodified-Since')) ? 412 : 304;
     return new Response(null, { status: condStatus, headers: condHeaders });
@@ -440,10 +504,9 @@ async function handleMedia(request, env, url) {
   }
   headers.set('ETag', object.httpEtag);
   headers.set('Accept-Ranges', 'bytes');
-  headers.set('Vary', 'Range');
   headers.set('Cache-Control', headers.get('Cache-Control') || 'public, max-age=31536000, immutable');
   let status = 200;
-  if (object.range) {
+  if (useRange && object.range) {
     let start = 0;
     let end = object.size - 1;
     let length = 0;
@@ -468,7 +531,6 @@ async function handleMedia(request, env, url) {
         headers: {
           'Content-Range': `bytes */${object.size}`,
           'Accept-Ranges': 'bytes',
-          'Vary': 'Range',
         },
       });
     }
@@ -488,6 +550,7 @@ async function createTrack(request, env) {
   const artists = validateArtists(body.artists, allowedArtists);
   const audioKey = cleanKey(body.audio_key);
   const coverKey = body.cover_key ? cleanKey(body.cover_key) : null;
+  if (body.cover_key && !coverKey) return json({ error: 'Portada no válida.' }, 400);
   const duration = cleanDuration(body.duration_seconds);
   if (!title || !artists.length || !audioKey) return json({ error: 'Faltan título, artistas o audio.' }, 400);
 
@@ -514,7 +577,9 @@ async function updateTrack(request, env, id) {
   if (!title || !artists.length) return json({ error: 'Faltan título o artistas.' }, 400);
 
   const audioKey = body.audio_key ? cleanKey(body.audio_key) : old.audio_key;
+  if (body.audio_key && !audioKey) return json({ error: 'Audio no válido.' }, 400);
   const coverKey = old.album_id ? null : (body.cover_key === null ? null : body.cover_key ? cleanKey(body.cover_key) : old.cover_key);
+  if (body.cover_key && !cleanKey(body.cover_key)) return json({ error: 'Portada no válida.' }, 400);
   const duration = body.duration_seconds == null ? old.duration_seconds : cleanDuration(body.duration_seconds);
 
   const duplicate = await findDuplicate(env, title, old.album_id, artists, id);
@@ -606,6 +671,7 @@ async function updateAlbum(request, env, id) {
   const body = await readJson(request);
   const title = cleanText(body.title, 120);
   const coverKey = body.cover_key ? cleanKey(body.cover_key) : oldAlbum.cover_key;
+  if (body.cover_key && !coverKey) return json({ error: 'Portada no válida.' }, 400);
   const existing = Array.isArray(body.existing) ? body.existing : [];
   const additions = Array.isArray(body.add) ? body.add : [];
   const removeIds = new Set(Array.isArray(body.remove_ids) ? body.remove_ids.map(String) : []);
@@ -866,7 +932,7 @@ function cleanText(value, max) {
 }
 function cleanKey(value) {
   const s = String(value || '').trim();
-  if (!s || s.includes('..') || s.startsWith('/') || !/^(audio|covers|artists)\//.test(s)) return '';
+  if (!s || s.includes('..') || s.includes('\0') || s.includes('\\') || s.startsWith('/') || !/^(audio|covers|artists)\//.test(s)) return '';
   return s.slice(0, 512);
 }
 function cleanDuration(value) {
@@ -882,8 +948,29 @@ function extensionFromName(name, type) {
   const map = { 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/ogg': '.ogg', 'audio/wav': '.wav', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
   return map[type] || '';
 }
+function safeDecode(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
 function encodeKey(key) { return key.split('/').map(encodeURIComponent).join('/'); }
-function decodeKey(key) { return key.split('/').map(x => decodeURIComponent(x)).join('/'); }
+function decodeKey(key) {
+  if (typeof key !== 'string' || !key || key.startsWith('/')) return '';
+  const parts = key.split('/');
+  const decoded = [];
+  for (const part of parts) {
+    if (!part) return '';
+    const seg = safeDecode(part);
+    if (seg === null || !seg || seg === '.' || seg === '..' || seg.includes('..') || seg.includes('/') || seg.includes('\\') || seg.includes('\0')) {
+      return '';
+    }
+    decoded.push(seg);
+  }
+  return decoded.join('/');
+}
 function parseCookies(header) {
   return Object.fromEntries(header.split(';').map(v => v.trim()).filter(Boolean).map(v => {
     const i = v.indexOf('=');

@@ -25,7 +25,7 @@ class Audio extends Element{
 }
 async function boot({albumMode=false,favorites=null,view='home'}={}){
  const elements=new Map(),events={},winEvents={},audio=new Audio();elements.set('audio',audio);
- const document={hidden:false,visibilityState:'visible',title:'',activeElement:null,getElementById:id=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id)},querySelector:selector=>document.getElementById(selector),querySelectorAll:()=>[],addEventListener:(name,fn)=>(events[name]||=[]).push(fn)};
+ const document={hidden:false,visibilityState:'visible',title:'',activeElement:null,getElementById:id=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id)},querySelector:selector=>selector==='.modal-backdrop.show'?null:document.getElementById(selector),querySelectorAll:()=>[],addEventListener:(name,fn)=>(events[name]||=[]).push(fn)};
  const tracks=['one','two','three'].map((id,i)=>({id,title:'Song '+id,artists:['Artist'],audio_key:'audio/'+id+'.mp3',album_id:null,cover_key:'covers/'+id+'.webp',created_at:'2026-01-0'+(3-i),duration_seconds:180}));
  if(albumMode)tracks.forEach((track,index)=>{if(index<2){track.album_id='record';track.track_number=index+1}});
  const albumList=albumMode?[{id:'record',title:'Record',cover_key:'covers/record.webp',created_at:'2026-01-04'}]:[];
@@ -159,4 +159,91 @@ test('a slider drag from the previous song cannot seek the next song',async()=>{
  assert.equal(audio.src,'/media/audio/two.mp3');
  assert.equal(audio.currentTime,0);
  assert.equal(slider.value,0);
+});
+
+test('emptied while wantsPlayback is true for an active track does not clear MediaSession position state',async()=>{
+ const {elements,audio,handlers,positions}=await boot();
+ elements.get('playBtn').onclick({currentTarget:elements.get('playBtn')});await new Promise(setImmediate);
+ audio.duration=180;audio.currentTime=25;audio.emit('timeupdate');
+ assert.equal(positions.at(-1).position,25);
+ const countBefore=positions.length;
+ audio.duration=NaN;audio.emit('emptied');
+ assert.equal(positions.length,countBefore);
+ assert.equal(positions.at(-1).position,25);
+ handlers.pause();
+ const countAfterPause=positions.length;
+ audio.emit('emptied');
+ assert.equal(positions.length,countAfterPause+1);
+ assert.equal(positions.at(-1),undefined);
+});
+
+test('playTrack publishes metadata once before updateNowUI without redundant churn while playing republishes',async()=>{
+ const {audio,c,published,starts,session,activateNative,getNotification}=await boot();
+ const beforeSync=published.length;
+ c.NBCPlayTrack('two');
+ assert.equal(published.length-beforeSync,2);
+ assert.equal(starts.at(-1).metadata.title,'Song two');
+ assert.equal(session.metadata.title,'Song two');
+ await new Promise(setImmediate);
+ assert.equal(published.length-beforeSync,3);
+ activateNative();
+ const beforePlaying=published.length;
+ audio.emit('playing');
+ assert.equal(published.length,beforePlaying+2);
+ assert.equal(getNotification().title,'Song two');
+});
+
+test('seekforward, seekto, and ArrowRight do not jump to 0 when audio.duration is NaN or 0',async()=>{
+ const {elements,events,audio,handlers}=await boot();
+ elements.get('playBtn').onclick({currentTarget:elements.get('playBtn')});await new Promise(setImmediate);
+ for(const badDuration of [NaN,0]){
+  audio.duration=badDuration;
+  audio.currentTime=42;
+  handlers.seekforward({seekOffset:10});
+  assert.equal(audio.currentTime,42);
+  for(const fn of events.keydown)fn({key:'ArrowRight',target:elements.get('player')});
+  assert.equal(audio.currentTime,42);
+  handlers.seekto({seekTime:55});
+  assert.equal(audio.currentTime,55);
+ }
+ audio.duration=180;
+ audio.currentTime=42;
+ handlers.seekforward({seekOffset:10});
+ assert.equal(audio.currentTime,52);
+ for(const fn of events.keydown)fn({key:'ArrowRight',target:elements.get('player')});
+ assert.equal(audio.currentTime,57);
+ handlers.seekto({seekTime:90});
+ assert.equal(audio.currentTime,90);
+});
+
+test('NBCDeleteTrack and NBCDeleteAlbumDirect stop playback cleanly when deleting the active track or album',async()=>{
+ const single=await boot();
+ single.c.NBCPlayTrack('one');await new Promise(setImmediate);
+ assert.equal(single.audio.paused,false);
+ assert.equal(single.audio.getAttribute('src'),'/media/audio/one.mp3');
+ const delTrack=single.c.NBCDeleteTrack('one');
+ await Promise.resolve();
+ single.elements.get('confirmOkBtn').onclick();
+ await delTrack;
+ assert.equal(single.audio.paused,true);
+ assert.equal(single.audio.getAttribute('src'),null);
+ assert.ok(single.audio.calls.includes('load'));
+ assert.equal(single.c.localStorage.getItem('nbc_current_track'),null);
+ assert.equal(single.elements.get('playerTitle').textContent,'Selecciona una canción');
+ assert.equal(single.session.playbackState,'paused');
+
+ const album=await boot({albumMode:true});
+ album.c.NBCOpenAlbum('record');
+ album.c.NBCPlayAlbum('record');await new Promise(setImmediate);
+ assert.equal(album.audio.paused,false);
+ const delAlbum=album.c.NBCDeleteAlbumDirect('record');
+ await Promise.resolve();
+ album.elements.get('confirmOkBtn').onclick();
+ await delAlbum;
+ assert.equal(album.audio.paused,true);
+ assert.equal(album.audio.getAttribute('src'),null);
+ assert.ok(album.audio.calls.includes('load'));
+ assert.equal(album.c.localStorage.getItem('nbc_current_track'),null);
+ assert.equal(album.elements.get('playerTitle').textContent,'Selecciona una canción');
+ assert.equal(album.session.playbackState,'paused');
 });

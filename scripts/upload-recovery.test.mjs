@@ -5,10 +5,11 @@ import {webcrypto} from 'node:crypto';
 globalThis.crypto ||= webcrypto;
 const UUID='c49276c0-a03b-4db9-81dc-45717a51d72c';
 function environment(){
-  const files=new Map(),albums=new Map(),tracks=new Map();let bytes=0,puts=0;
+  const files=new Map(),albums=new Map(),tracks=new Map();let bytes=0,puts=0,heads=0;
   const DB={prepare(sql){return {bind(...values){this.values=values;return this},async first(){
     if(sql.includes('app_settings'))return {value:String(bytes)};
     if(sql.includes('FROM albums WHERE id='))return albums.get(this.values[0])||null;
+    if(sql.includes('FROM tracks WHERE id='))return tracks.get(this.values[0])||null;
     if(sql.includes('SELECT 1 AS used'))return [...albums.values()].some(a=>a.cover_key===this.values[0])?{used:1}:null;
     return null;
   },async all(){if(sql.includes('SELECT name FROM artists'))return {results:['Neggoneko','erizo eskizo','xAMMO','TGT','Perrancos','Dasito'].map(name=>({name}))};return {results:[...tracks.values()].filter(t=>t.album_id===this.values[0]).sort((a,b)=>a.track_number-b.track_number)}},
@@ -17,12 +18,38 @@ function environment(){
     for(const s of statements)if(s.sql.startsWith('INSERT INTO albums')&&albums.has(s.values[0]))throw Error('UNIQUE constraint failed');
     for(const s of statements){const v=s.values;
       if(s.sql.startsWith('INSERT INTO albums'))albums.set(v[0],{id:v[0],title:v[1],cover_key:v[2]});
-      if(s.sql.startsWith('INSERT INTO tracks'))tracks.set(v[0],{id:v[0],title:v[1],album_id:v[2],track_number:v[3],audio_key:v[5]});
+      if(s.sql.startsWith('INSERT INTO tracks'))tracks.set(v[0],{id:v[0],title:v[1],album_id:v[2],track_number:v[3],audio_key:v[5],cover_key:v[6]??null});
     }
   }};
-  return {DB,MEDIA:{async head(key){return files.get(key)||null},async put(key,body,options){puts++;const size=(await new Response(body).arrayBuffer()).byteLength;const object={size,customMetadata:options.customMetadata};files.set(key,object);return object},async delete(key){files.delete(key)}},
+  return {DB,MEDIA:{
+    async head(key){heads++;return files.get(key)||null},
+    async get(key,options={}){
+      const obj=files.get(key);if(!obj)return null;
+      const rangeHeader=options?.range?.get?.('Range');
+      if(rangeHeader){
+        const m=rangeHeader.match(/^bytes=(\d+)-(\d*)$/);
+        if(!m)throw new Error('10039: invalid range');
+        const start=Number(m[1]),end=m[2]?Math.min(obj.size-1,Number(m[2])):obj.size-1;
+        if(start>=obj.size||end<start)throw new Error('10039: range not satisfiable');
+        return {...obj,body:obj.raw.slice(start,end+1),range:{offset:start,length:end-start+1}};
+      }
+      return {...obj,body:obj.raw};
+    },
+    async put(key,body,options){
+      puts++;
+      const raw=new Uint8Array(await new Response(body).arrayBuffer());
+      const object={
+        size:raw.byteLength,raw,httpEtag:`"etag-${puts}"`,etag:`etag-${puts}`,
+        uploaded:new Date('2026-01-01T00:00:00Z'),
+        customMetadata:options.customMetadata,
+        writeHttpMetadata(h){if(options?.httpMetadata?.contentType)h.set('Content-Type',options.httpMetadata.contentType);if(options?.httpMetadata?.cacheControl)h.set('Cache-Control',options.httpMetadata.cacheControl)},
+      };
+      files.set(key,object);return object;
+    },
+    async delete(key){files.delete(key)}
+  },
     ADMIN_PASSWORD:'test-password',SESSION_SECRET:'test-secret',STORAGE_SOFT_LIMIT_BYTES:100,
-    state:{files,albums,tracks,get bytes(){return bytes},get puts(){return puts}}
+    state:{files,albums,tracks,get bytes(){return bytes},get puts(){return puts},get heads(){return heads}}
   };
 }
 async function session(env){
@@ -81,4 +108,85 @@ test('draft metadata survives unavailable file storage and clearing cannot resur
   const saved=await window.NBCAlbumDraft.save(draft);assert.equal(saved.persistent,true);assert.equal(saved.filesStored,false);
   const recovered=await window.NBCAlbumDraft.read();assert.equal(recovered.title,draft.title);assert.equal(recovered.rows[0].key,draft.rows[0].key);assert.equal(recovered.rows[0].file,null);
   await window.NBCAlbumDraft.clear();assert.equal((await window.NBCAlbumDraft.read()).cleared,true);
+});
+
+test('handleMedia omits Vary: Range and only calls head() when If-Range is present',async()=>{
+  const env=environment(),cookie=await session(env);
+  const up=await worker.fetch(post('/api/upload?kind=audio&name=range.mp3&upload_id='+UUID,cookie,new Uint8Array([0,1,2,3,4,5,6,7,8,9]),{'Content-Type':'audio/mpeg','X-File-Size':'10'}),env);
+  assert.equal(up.status,200);
+  const {url}=await up.json(),headsBefore=env.state.heads;
+
+  const full=await worker.fetch(new Request('https://example.test'+url),env);
+  assert.equal(full.status,200);
+  assert.equal(full.headers.get('Vary'),null);
+  assert.equal(full.headers.get('Accept-Ranges'),'bytes');
+  assert.equal(full.headers.get('Content-Length'),'10');
+  assert.equal(env.state.heads,headsBefore);
+
+  const partial=await worker.fetch(new Request('https://example.test'+url,{headers:{Range:'bytes=0-3'}}),env);
+  assert.equal(partial.status,206);
+  assert.equal(partial.headers.get('Vary'),null);
+  assert.equal(partial.headers.get('Content-Range'),'bytes 0-3/10');
+  assert.equal(partial.headers.get('Content-Length'),'4');
+  assert.equal((await partial.arrayBuffer()).byteLength,4);
+  assert.equal(env.state.heads,headsBefore);
+
+  const matched=await worker.fetch(new Request('https://example.test'+url,{headers:{Range:'bytes=0-3','If-Range':full.headers.get('ETag')}}),env);
+  assert.equal(matched.status,206);
+  assert.equal(matched.headers.get('Vary'),null);
+  assert.equal(matched.headers.get('Content-Range'),'bytes 0-3/10');
+  assert.equal(env.state.heads,headsBefore+1);
+
+  const mismatched=await worker.fetch(new Request('https://example.test'+url,{headers:{Range:'bytes=0-3','If-Range':'"stale-etag"'}}),env);
+  assert.equal(mismatched.status,200);
+  assert.equal(mismatched.headers.get('Vary'),null);
+  assert.equal(mismatched.headers.get('Content-Range'),null);
+  assert.equal(mismatched.headers.get('Content-Length'),'10');
+  assert.equal((await mismatched.arrayBuffer()).byteLength,10);
+  assert.equal(env.state.heads,headsBefore+2);
+});
+
+test('invalid non-empty cover_key and malformed %ZZ URLs return 400 or 404 instead of 500',async()=>{
+  const env=environment(),cookie=await session(env);
+  env.state.tracks.set('t1',{id:'t1',title:'Existing',album_id:null,track_number:null,audio_key:'audio/existing.mp3',cover_key:null});
+  env.state.albums.set('a1',{id:'a1',title:'Album',cover_key:'covers/ok.png'});
+  env.state.tracks.set('t2',{id:'t2',title:'Album Track',album_id:'a1',track_number:1,audio_key:'audio/t2.mp3',cover_key:null});
+
+  for(const badCover of ['../evil.png','/covers/abs.png','unknown/bad.png']){
+    const cRes=await worker.fetch(post('/api/tracks',cookie,JSON.stringify({title:'Bad Cover',artists:['Neggoneko'],audio_key:'audio/ok.mp3',cover_key:badCover})),env);
+    assert.equal(cRes.status,400);
+    const uRes=await worker.fetch(new Request('https://example.test/api/tracks/t1',{method:'PUT',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({title:'Existing',artists:['Neggoneko'],cover_key:badCover})}),env);
+    assert.equal(uRes.status,400);
+    const aRes=await worker.fetch(new Request('https://example.test/api/albums/a1',{method:'PUT',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({title:'Album',cover_key:badCover,existing:[{id:'t2',title:'Album Track',artists:['Neggoneko'],track_number:1}]})}),env);
+    assert.equal(aRes.status,400);
+  }
+
+  assert.equal((await worker.fetch(new Request('https://example.test/media/audio/%ZZ.mp3'),env)).status,404);
+  assert.equal((await worker.fetch(new Request('https://example.test/api/tracks/%ZZ/play',{method:'POST'}),env)).status,400);
+  for(const path of ['/api/tracks/%ZZ','/api/albums/%ZZ','/api/artists/%ZZ']){
+    const res=await worker.fetch(new Request('https://example.test'+path,{method:'PUT',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({title:'X'})}),env);
+    assert.equal(res.status,400);
+  }
+});
+
+test('mutating /api/* requests reject mismatched Origin with 403 while requests without Origin succeed',async()=>{
+  const env=environment(),cookie=await session(env);
+  env.state.tracks.set('t1',{id:'t1',title:'Existing',album_id:null,track_number:null,audio_key:'audio/existing.mp3',cover_key:null});
+
+  for(const [method,path,body] of [
+    ['POST','/api/tracks',{title:'Cross',artists:['Neggoneko'],audio_key:'audio/x.mp3'}],
+    ['PUT','/api/tracks/t1',{title:'Updated',artists:['Neggoneko']}],
+    ['DELETE','/api/tracks/t1',undefined],
+    ['POST','/api/tracks/t1/play',undefined],
+  ]){
+    const res=await worker.fetch(new Request('https://example.test'+path,{
+      method,
+      headers:{Cookie:cookie,Origin:'https://evil.test','Content-Type':'application/json'},
+      ...(body?{body:JSON.stringify(body)}:{}),
+    }),env);
+    assert.equal(res.status,403);
+  }
+
+  const ok=await worker.fetch(post('/api/tracks',cookie,JSON.stringify({title:'Allowed',artists:['Neggoneko'],audio_key:'audio/allowed.mp3'})),env);
+  assert.equal(ok.status,201);
 });
