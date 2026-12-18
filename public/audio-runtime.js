@@ -55,7 +55,16 @@ class BackgroundAudio {
  _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}this._cancelStall()}
  _start(replace,position=0){
   const epoch=++this.epoch;this._cancelRetry();this.wanted=true;this.starting=true;this.buffering=false;this.blocked=false;this.recoveryNeeded=false;
-  if(replace){this.clearPrefetch();this.seekTo=position>0?position:null;this.audio.src=this.url}
+  if(replace){
+   this.clearPrefetch();
+   const prev=this.audio.getAttribute?.('src');
+   if(prev&&prev!==this.url){
+    try{this.audio.pause?.()}catch{}
+    try{this.audio.removeAttribute?.('src')}catch{}
+    try{this.audio.load?.()}catch{}
+   }
+   this.seekTo=position>0?position:null;this.audio.src=this.url;
+  }
   // Call play in the same event/gesture stack. Do not await metadata, UI or a timer.
   let pending;try{pending=this.audio.play()}catch(error){this._fail(error,epoch);return Promise.resolve(false)}
   this._notify();

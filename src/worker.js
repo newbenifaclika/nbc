@@ -358,6 +358,24 @@ async function deleteFileEndpoint(env, url) {
   return json({ ok: true });
 }
 
+function mimeFromKey(key) {
+  const ext = (String(key || '').match(/(\.[a-zA-Z0-9]{1,6})$/)?.[1] || '').toLowerCase();
+  return {
+    '.mp3': 'audio/mpeg',
+    '.mpeg': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.wav': 'audio/wav',
+    '.flac': 'audio/flac',
+    '.webp': 'image/webp',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+  }[ext] || '';
+}
+
 async function handleMedia(request, env, url) {
   if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', { status: 405 });
   const key = decodeKey(url.pathname.slice('/media/'.length));
@@ -368,23 +386,46 @@ async function handleMedia(request, env, url) {
     if (!object) return new Response('Not Found', { status: 404 });
     const headers = new Headers();
     object.writeHttpMetadata(headers);
+    const ct = headers.get('Content-Type');
+    if (!ct || ct === 'application/octet-stream') {
+      const fallback = mimeFromKey(key);
+      if (fallback) headers.set('Content-Type', fallback);
+    }
     headers.set('ETag', object.httpEtag);
     headers.set('Accept-Ranges', 'bytes');
+    headers.set('Vary', 'Range');
     headers.set('Content-Length', String(object.size));
     headers.set('Cache-Control', headers.get('Cache-Control') || 'public, max-age=31536000, immutable');
     return new Response(null, { status: 200, headers });
   }
 
   const hasRange = request.headers.has('Range');
-  const object = hasRange
-    ? await env.MEDIA.get(key, { range: request.headers })
-    : await env.MEDIA.get(key, { onlyIf: request.headers });
+  let object;
+  try {
+    object = hasRange
+      ? await env.MEDIA.get(key, { range: request.headers })
+      : await env.MEDIA.get(key, { onlyIf: request.headers });
+  } catch (err) {
+    if (hasRange && /10039|invalid.*range|range not satisfiable/i.test(String(err?.message || err))) {
+      const headObj = await env.MEDIA.head(key).catch(() => null);
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${headObj ? headObj.size : '*'}`,
+          'Accept-Ranges': 'bytes',
+          'Vary': 'Range',
+        },
+      });
+    }
+    throw err;
+  }
   if (!object) return new Response('Not Found', { status: 404 });
 
   if (!('body' in object)) {
     const condHeaders = new Headers();
     condHeaders.set('ETag', object.httpEtag);
     condHeaders.set('Accept-Ranges', 'bytes');
+    condHeaders.set('Vary', 'Range');
     condHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
     const condStatus = (request.headers.has('If-Match') || request.headers.has('If-Unmodified-Since')) ? 412 : 304;
     return new Response(null, { status: condStatus, headers: condHeaders });
@@ -392,8 +433,14 @@ async function handleMedia(request, env, url) {
 
   const headers = new Headers();
   object.writeHttpMetadata(headers);
+  const ct = headers.get('Content-Type');
+  if (!ct || ct === 'application/octet-stream') {
+    const fallback = mimeFromKey(key);
+    if (fallback) headers.set('Content-Type', fallback);
+  }
   headers.set('ETag', object.httpEtag);
   headers.set('Accept-Ranges', 'bytes');
+  headers.set('Vary', 'Range');
   headers.set('Cache-Control', headers.get('Cache-Control') || 'public, max-age=31536000, immutable');
   let status = 200;
   if (object.range) {
@@ -413,12 +460,15 @@ async function handleMedia(request, env, url) {
       end = object.size - 1;
       length = Math.max(0, object.size - start);
     }
-    if (length <= 0 || start >= object.size || end < start) {
+    end = Math.min(object.size - 1, end);
+    length = end - start + 1;
+    if (length <= 0 || start < 0 || start >= object.size || end < start) {
       return new Response(null, {
         status: 416,
         headers: {
           'Content-Range': `bytes */${object.size}`,
           'Accept-Ranges': 'bytes',
+          'Vary': 'Range',
         },
       });
     }

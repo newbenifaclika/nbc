@@ -514,7 +514,9 @@ function refreshNativeSession(){
  syncMediaSession();updateProgress();
  try{navigator.mediaSession.playbackState=wantsPlayback&&!transport.blocked&&!transport.recoveryNeeded?'playing':'paused'}catch{}
 }
-audio.addEventListener('play',()=>{resumeBoostCtx();applyAudioOutput()});
+function ensureAudioSession(){try{if(navigator.audioSession&&navigator.audioSession.type!=='playback')navigator.audioSession.type='playback'}catch{}}
+ensureAudioSession();
+audio.addEventListener('play',()=>{ensureAudioSession();resumeBoostCtx();applyAudioOutput()});
 audio.addEventListener('canplay',()=>{if(wantsPlayback&&!audio.paused)resumeBoostCtx()});
 audio.addEventListener('playing',()=>{consecutiveSkips=0;resumeBoostCtx();applyAudioOutput();refreshNativeSession();schedulePlayRecord()});
 audio.addEventListener('pause',clearPlayRecordTimer);
