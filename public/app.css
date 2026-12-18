@@ -1202,7 +1202,7 @@ body.has-now-sheet { overflow: hidden; }
 .sheet-backdrop.closing .now-sheet { animation: none; transform: translateY(100%); pointer-events: none; }
 .now-sheet-header {
   display: grid;
-  grid-template-columns: 44px 1fr 44px;
+  grid-template-columns: 96px 1fr 96px;
   align-items: center;
   user-select: none;
   -webkit-user-select: none;
@@ -1218,6 +1218,14 @@ body.has-now-sheet { overflow: hidden; }
   background: rgba(255, 255, 255, 0.24);
 }
 .now-sheet-header strong { grid-column: 2; text-align: center; font-size: var(--text-md); font-weight: 700; }
+.now-dismiss { justify-self: start; }
+.now-sheet-actions {
+  grid-column: 3;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .sheet-close {
   width: 44px;
   height: 44px;
@@ -1228,7 +1236,6 @@ body.has-now-sheet { overflow: hidden; }
   background: var(--panel2);
 }
 .sheet-close svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-#nowFavoriteBtn { grid-column: 3; }
 
 .now-large-cover {
   width: min(100%, 340px, 44dvh);
@@ -1246,6 +1253,18 @@ body.has-now-sheet { overflow: hidden; }
 .now-large-meta { user-select: none; }
 .now-large-meta h2 { margin: 0; font-size: clamp(1.5rem, calc(1.1rem + 1.1vw), 2.35rem); letter-spacing: -0.045em; overflow-wrap: anywhere; }
 .now-large-meta p { margin: 6px 0 0; color: var(--muted); font-size: var(--text-md); overflow-wrap: anywhere; }
+.now-large-album { margin-top: 4px; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+.now-meta-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.14s;
+}
+.now-meta-link:hover { color: var(--text); text-decoration: underline; }
 .now-large-meta small { display: block; margin-top: 8px; color: var(--accent-bright); font-size: var(--text-xs); letter-spacing: 0.08em; }
 .now-progress { margin-top: var(--space); }
 .now-progress > div { display: flex; justify-content: space-between; margin-top: 5px; color: var(--muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -2124,18 +2143,39 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
 .top-daily-section .section-head { margin-bottom: 0; }
 .top-daily-section h3 { margin: 0; font-size: 1.05rem; }
 .top-daily-section .section-head p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
-.top-rank {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
+.top-daily-strip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(144px, 17vw, 174px);
+  gap: 12px;
+  overflow-x: auto;
+  padding: 4px 2px 10px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line2) transparent;
+}
+.top-daily-card {
+  scroll-snap-align: start;
+  padding: 8px;
+}
+.top-daily-card .card-meta strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-rank-badge {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
+  padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(var(--accent-rgb), 0.22);
-  color: var(--accent-bright);
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(var(--accent-rgb), 0.55);
+  color: #fff;
   font-size: 11px;
   font-weight: 800;
-  margin-right: 6px;
+  backdrop-filter: blur(6px);
 }
 .plays-pill {
   display: inline-flex;
@@ -2149,12 +2189,22 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   white-space: nowrap;
 }
 .songs-toolbar {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.songs-toolbar-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+}
+.artist-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
 }
 .songs-selects {
   display: flex;
@@ -2174,6 +2224,8 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
 /* Galería & Custom Playlists */
 .gallery-grid { gap: var(--space); }
 .gallery-fav-cover {
+  width: 100%;
+  aspect-ratio: 1;
   display: grid;
   place-items: center;
   background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.85), rgba(32, 16, 64, 0.95));
@@ -2181,12 +2233,46 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
 }
 .gallery-fav-cover .ui-icon { width: 42%; height: 42%; }
 .playlist-mosaic {
+  width: 100%;
+  aspect-ratio: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
   gap: 2px;
   overflow: hidden;
   background: var(--panel2);
+}
+.msg-variant-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+}
+.msg-variant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.msg-variants-list { display: grid; gap: 8px; }
+.msg-variant-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px auto;
+  gap: 8px;
+  align-items: center;
+}
+.msg-variant-row.is-banner {
+  grid-template-columns: 150px minmax(0, 1fr) 150px auto;
+}
+.msg-variant-row select {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
 }
 .playlist-mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .playlist-mosaic-empty {
@@ -2263,8 +2349,9 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   .quick-card { min-height: 52px; gap: 9px; padding: 5px 9px 5px 5px; }
   .quick-thumb { width: 42px; height: 42px; }
 
-  .anniversary-banner { flex-wrap: wrap; padding: 12px; gap: 8px; }
+  .anniversary-banner { position: relative; flex-wrap: wrap; padding: 12px 44px 12px 12px; gap: 8px; }
   .anniversary-banner > strong { flex-basis: 100%; font-size: var(--text-xs); }
+  .anniversary-dismiss { position: absolute; top: 8px; right: 8px; margin-left: 0; }
 
   .card-grid, #homeSingles, #homeAlbums, .artist-grid {
     --card-width: clamp(8.25rem, 42vw, 10.5rem);
@@ -2378,7 +2465,11 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   .form footer { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
   .form footer > * { width: 100%; }
   .top-daily-section { padding: 12px; }
-  .songs-toolbar { align-items: stretch; }
+  .top-daily-strip { grid-auto-columns: clamp(134px, 40vw, 158px); gap: 9px; }
+  .songs-toolbar-top { align-items: stretch; }
+  .artist-filter-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+  .artist-filter-chips .chip { flex: 0 0 auto; }
+  .msg-variant-row, .msg-variant-row.is-banner { grid-template-columns: 1fr; }
   .songs-selects { width: 100%; }
   .songs-selects select { flex: 1; min-width: 0; }
   .builder-tools { align-items: stretch; flex-direction: column; }

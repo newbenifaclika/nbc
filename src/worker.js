@@ -1,7 +1,7 @@
 import { handleListener } from './listeners.js';
 
 const SESSION_COOKIE = 'nbc_session';
-const DEFAULT_SESSION_DAYS = 30;
+const DEFAULT_SESSION_DAYS = 365;
 const DEFAULT_STORAGE_SOFT_LIMIT = 9 * 1024 * 1024 * 1024; // 9 GiB guardrail
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024; // below Free plan 100 MB request body cap
 const INITIAL_ARTISTS = ['Neggoneko', 'erizo eskizo', 'xAMMO', 'TGT', 'Perrancos', 'Dasito'];
@@ -98,9 +98,11 @@ async function handleApi(request, env, url) {
     return json({ ok: true, service: 'new-benifaclika-cloudflare', database: 'D1', media: 'R2' });
   }
   if (path === '/api/auth/status' && method === 'GET') {
-    return json({ authenticated: await isAuthenticated(request, env) });
+    const session = await readSession(request, env);
+    return json({ authenticated: Boolean(session && session.active !== false), can_enable: Boolean(session) });
   }
   if (path === '/api/auth/login' && method === 'POST') return login(request, env);
+  if (path === '/api/auth/mode' && method === 'POST') return toggleAuthMode(request, env);
   if (path === '/api/auth/logout' && method === 'POST') return logout();
   if (path === '/api/bootstrap' && method === 'GET') return bootstrap(env);
   const playMatch = path.match(/^\/api\/tracks\/([^/]+)\/play$/);
@@ -135,6 +137,41 @@ async function handleApi(request, env, url) {
   return json({ error: 'Ruta no encontrada.' }, 404);
 }
 
+async function passwordVersion(env) {
+  return (await sign('pwv:' + (env.ADMIN_PASSWORD || ''), env.SESSION_SECRET)).slice(0, 24);
+}
+
+async function issueSessionCookie(env, active) {
+  const days = Math.max(1, Math.min(365, Number(env.SESSION_DAYS || DEFAULT_SESSION_DAYS)));
+  const exp = Math.floor(Date.now() / 1000) + days * 86400;
+  const pwv = await passwordVersion(env);
+  const payload = b64url(JSON.stringify({ exp, pwv, active: !!active, nonce: crypto.randomUUID() }));
+  const signature = await sign(payload, env.SESSION_SECRET);
+  return {
+    exp,
+    cookie: `${SESSION_COOKIE}=${payload}.${signature}; Path=/; Max-Age=${days * 86400}; HttpOnly; Secure; SameSite=Strict`,
+  };
+}
+
+async function readSession(request, env) {
+  if (!env.SESSION_SECRET || !env.ADMIN_PASSWORD) return null;
+  const cookies = parseCookies(request.headers.get('Cookie') || '');
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+  const [payload, signature] = token.split('.');
+  if (!payload || !signature) return null;
+  const expected = await sign(payload, env.SESSION_SECRET);
+  if (!(await safeEqual(signature, expected))) return null;
+  try {
+    const data = JSON.parse(fromB64url(payload));
+    if (Number(data.exp) <= Math.floor(Date.now() / 1000)) return null;
+    if (typeof data.pwv !== 'string' || !(await safeEqual(data.pwv, await passwordVersion(env)))) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 async function login(request, env) {
   if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET) {
     return json({ error: 'Faltan ADMIN_PASSWORD o SESSION_SECRET en Cloudflare.' }, 503);
@@ -145,13 +182,24 @@ async function login(request, env) {
     await sleep(180);
     return json({ error: 'Contraseña incorrecta.' }, 401);
   }
-  const days = Math.max(1, Math.min(90, Number(env.SESSION_DAYS || DEFAULT_SESSION_DAYS)));
-  const exp = Math.floor(Date.now() / 1000) + days * 86400;
-  const payload = b64url(JSON.stringify({ exp, nonce: crypto.randomUUID() }));
-  const signature = await sign(payload, env.SESSION_SECRET);
-  const token = `${payload}.${signature}`;
-  const response = json({ ok: true, expires_at: exp });
-  response.headers.append('Set-Cookie', `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${days * 86400}; HttpOnly; Secure; SameSite=Strict`);
+  const issued = await issueSessionCookie(env, true);
+  const response = json({ ok: true, authenticated: true, can_enable: true, expires_at: issued.exp });
+  response.headers.append('Set-Cookie', issued.cookie);
+  return response;
+}
+
+async function toggleAuthMode(request, env) {
+  const session = await readSession(request, env);
+  if (!session) {
+    const response = json({ error: 'Introduce la contraseña de editor.' }, 401);
+    response.headers.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`);
+    return response;
+  }
+  const body = await readJson(request);
+  const active = body.active === true;
+  const issued = await issueSessionCookie(env, active);
+  const response = json({ ok: true, authenticated: active, can_enable: true });
+  response.headers.append('Set-Cookie', issued.cookie);
   return response;
 }
 
@@ -162,20 +210,8 @@ function logout() {
 }
 
 async function isAuthenticated(request, env) {
-  if (!env.SESSION_SECRET) return false;
-  const cookies = parseCookies(request.headers.get('Cookie') || '');
-  const token = cookies[SESSION_COOKIE];
-  if (!token) return false;
-  const [payload, signature] = token.split('.');
-  if (!payload || !signature) return false;
-  const expected = await sign(payload, env.SESSION_SECRET);
-  if (!(await safeEqual(signature, expected))) return false;
-  try {
-    const data = JSON.parse(fromB64url(payload));
-    return Number(data.exp) > Math.floor(Date.now() / 1000);
-  } catch {
-    return false;
-  }
+  const session = await readSession(request, env);
+  return Boolean(session && session.active !== false);
 }
 
 async function bootstrap(env) {
@@ -734,12 +770,21 @@ async function writeJsonSetting(env, key, value) {
 
 async function updateSiteMessages(request, env) {
   const body = await readJson(request);
+  const validSlot = s => (s === 'morning' || s === 'afternoon' || s === 'night' ? s : 'any');
+  const heroVariants = Array.isArray(body.hero_variants)
+    ? body.hero_variants.slice(0, 20).map(v => ({ text: cleanText(v?.text, 160), slot: validSlot(v?.slot) })).filter(v => v.text)
+    : [];
+  const bannerVariants = Array.isArray(body.banner_variants)
+    ? body.banner_variants.slice(0, 20).map(v => ({ badge: cleanText(v?.badge, 40), text: cleanText(v?.text, 280), slot: validSlot(v?.slot) })).filter(v => v.badge || v.text)
+    : [];
   const messages = {
-    hero_title: cleanText(body.hero_title, 160) || 'La música de la clika, en un solo sitio.',
+    hero_title: heroVariants[0]?.text || cleanText(body.hero_title, 160) || 'La música de la clika, en un solo sitio.',
     top_subtitle: cleanText(body.top_subtitle, 100) || 'La biblioteca de la clika.',
-    banner_badge: cleanText(body.banner_badge, 40),
-    banner_text: cleanText(body.banner_text, 280),
+    banner_badge: bannerVariants[0]?.badge ?? cleanText(body.banner_badge, 40),
+    banner_text: bannerVariants[0]?.text ?? cleanText(body.banner_text, 280),
     banner_visible: body.banner_visible !== false,
+    hero_variants: heroVariants,
+    banner_variants: bannerVariants,
   };
   await writeJsonSetting(env, 'site_messages', messages);
   return json({ ok: true, messages });
