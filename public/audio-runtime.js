@@ -2,7 +2,7 @@
 class BackgroundAudio {
  constructor({audio,onState=()=>{},onEnded=()=>{},onMetadata=()=>{},onProblem=()=>{},onUnavailable=null,createAudio=()=>new Audio(),isOnline=()=>navigator.onLine,setTimer=setTimeout,clearTimer=clearTimeout}){
   Object.assign(this,{audio,onState,onEnded,onMetadata,onProblem,onUnavailable,createAudio,isOnline,setTimer,clearTimer});
-  this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;this.epoch=0;this.retries=0;this.timer=null;this.url='';this.seekTo=null;this.warmer=null;this.warmUrl='';
+  this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;this.epoch=0;this.failedEpoch=0;this.retries=0;this.timer=null;this.url='';this.seekTo=null;this.warmer=null;this.warmUrl='';
   audio.preload='auto';
   audio.addEventListener('playing',()=>{
    if(!this.wanted){audio.pause();return}
@@ -24,7 +24,12 @@ class BackgroundAudio {
    if(!this.wanted||audio.loop)return;
    this.starting=true;this.onEnded();
   });
-  audio.addEventListener('error',()=>{if(audio.error)this._fail(audio.error,this.epoch)});
+  audio.addEventListener('error',()=>{
+   if(!audio.error)return;
+   const currentSrc=audio.getAttribute?.('src');
+   if(this.url&&currentSrc&&currentSrc!==this.url)return;
+   this._fail(audio.error,this.epoch);
+  });
  }
  _notify(){this.onState({wanted:this.wanted,starting:this.starting,buffering:this.buffering,blocked:this.blocked,recoveryNeeded:this.recoveryNeeded})}
  _position(){return this.seekTo??(Number(this.audio.currentTime)||0)}
@@ -38,7 +43,7 @@ class BackgroundAudio {
   return Promise.resolve(pending).then(()=>{if(epoch!==this.epoch||!this.wanted)return false;this.starting=false;this._notify();return true},error=>{this._fail(error,epoch);return false});
  }
  select(url){this.url=url;this.retries=0;return this._start(true)}
- resume(){this.url=this.audio.getAttribute?.('src')||this.audio.currentSrc||this.url;this.retries=0;return this._start(!!this.audio.error,this._position())}
+ resume(){const src=this.audio.getAttribute?.('src');this.url=src||this.audio.currentSrc||this.url;this.retries=0;return this._start(!!this.audio.error||!src,this._position())}
  pause(){
   this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;++this.epoch;this._cancelRetry();this.clearPrefetch();this.audio.pause();this._notify();
  }
@@ -51,7 +56,11 @@ class BackgroundAudio {
   }
   if(this.timer!==null)return;
   const unavailable=this.audio.error?.code===4||this.audio.error?.code===3||error?.name==='NotSupportedError';
-  if(unavailable&&this.onUnavailable){this.starting=true;this.recoveryNeeded=false;this._notify();this.onUnavailable(error);return}
+  if(unavailable&&this.onUnavailable){
+   if(this.failedEpoch===epoch)return;
+   this.failedEpoch=epoch;
+   this.starting=true;this.recoveryNeeded=false;this._notify();this.onUnavailable(error);return;
+  }
   this.recoveryNeeded=true;
   if(!this.isOnline()){this._notify();this.onProblem('Sin conexión. La reproducción continuará cuando vuelva la red.');return}
   if(this.retries>=2||this.audio.error?.code===4||this.audio.error?.code===3){

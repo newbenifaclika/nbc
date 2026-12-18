@@ -288,9 +288,20 @@ async function handleMedia(request, env, url) {
     return new Response(null, { status: 200, headers });
   }
 
-  const object = await env.MEDIA.get(key, { range: request.headers, onlyIf: request.headers });
+  const hasRange = request.headers.has('Range');
+  const object = hasRange
+    ? await env.MEDIA.get(key, { range: request.headers })
+    : await env.MEDIA.get(key, { onlyIf: request.headers });
   if (!object) return new Response('Not Found', { status: 404 });
-  if (!('body' in object)) return new Response(null, { status: 412, headers: { ETag: object.httpEtag } });
+
+  if (!('body' in object)) {
+    const condHeaders = new Headers();
+    condHeaders.set('ETag', object.httpEtag);
+    condHeaders.set('Accept-Ranges', 'bytes');
+    condHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+    const condStatus = (request.headers.has('If-Match') || request.headers.has('If-Unmodified-Since')) ? 412 : 304;
+    return new Response(null, { status: condStatus, headers: condHeaders });
+  }
 
   const headers = new Headers();
   object.writeHttpMetadata(headers);
@@ -298,11 +309,34 @@ async function handleMedia(request, env, url) {
   headers.set('Accept-Ranges', 'bytes');
   headers.set('Cache-Control', headers.get('Cache-Control') || 'public, max-age=31536000, immutable');
   let status = 200;
-  if (object.range && Number.isFinite(object.range.offset) && Number.isFinite(object.range.length)) {
-    const start = object.range.offset;
-    const end = start + object.range.length - 1;
+  if (object.range) {
+    let start = 0;
+    let end = object.size - 1;
+    let length = 0;
+    if (Number.isFinite(object.range.offset) && Number.isFinite(object.range.length)) {
+      start = object.range.offset;
+      length = object.range.length;
+      end = start + length - 1;
+    } else if (Number.isFinite(object.range.suffix)) {
+      length = Math.min(object.size, object.range.suffix);
+      start = Math.max(0, object.size - length);
+      end = object.size - 1;
+    } else if (Number.isFinite(object.range.offset)) {
+      start = object.range.offset;
+      end = object.size - 1;
+      length = Math.max(0, object.size - start);
+    }
+    if (length <= 0 || start >= object.size || end < start) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${object.size}`,
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    }
     headers.set('Content-Range', `bytes ${start}-${end}/${object.size}`);
-    headers.set('Content-Length', String(object.range.length));
+    headers.set('Content-Length', String(length));
     status = 206;
   } else {
     headers.set('Content-Length', String(object.size));
