@@ -2,7 +2,7 @@
 class BackgroundAudio {
  constructor({audio,onState=()=>{},onEnded=()=>{},onMetadata=()=>{},onProblem=()=>{},onUnavailable=null,createAudio=()=>new Audio(),isOnline=()=>navigator.onLine,setTimer=setTimeout,clearTimer=clearTimeout}){
   Object.assign(this,{audio,onState,onEnded,onMetadata,onProblem,onUnavailable,createAudio,isOnline,setTimer,clearTimer});
-  this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;this.epoch=0;this.failedEpoch=0;this.retries=0;this.timer=null;this.url='';this.seekTo=null;this.warmer=null;this.warmUrl='';
+  this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;this.epoch=0;this.failedEpoch=0;this.retries=0;this.timer=null;this.stallTimer=null;this.url='';this.seekTo=null;this.warmer=null;this.warmUrl='';
   audio.preload='auto';
   audio.addEventListener('playing',()=>{
    if(!this.wanted){audio.pause();return}
@@ -11,11 +11,29 @@ class BackgroundAudio {
   audio.addEventListener('pause',()=>{
    if(!audio.paused)return;
    // Replacing a source or reaching its end is not a user request to stop the playlist.
-   if(this.wanted&&(this.starting||audio.ended))return;
+   const nearEnd=Number.isFinite(audio.duration)&&audio.duration>0&&audio.currentTime>=audio.duration-0.35;
+   if(this.wanted&&(this.starting||audio.ended||nearEnd))return;
    this.wanted=false;this.starting=false;this.buffering=false;this._cancelRetry();this.clearPrefetch();this._notify();
   });
   audio.addEventListener('waiting',()=>{if(this.wanted&&!audio.paused){this.buffering=true;this._notify()}});
-  audio.addEventListener('canplay',()=>{this.buffering=false;this._notify()});
+  audio.addEventListener('canplay',()=>{
+   this.buffering=false;this._cancelStall();this._notify();
+   if(this.wanted&&audio.paused&&!this.starting&&!this.blocked&&!audio.ended&&!this.recoveryNeeded){
+    try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+   }
+  });
+  audio.addEventListener('timeupdate',()=>{if(!audio.paused&&!audio.ended)this._cancelStall()});
+  audio.addEventListener('stalled',()=>{
+   if(!this.wanted||this.blocked||audio.ended||this.stallTimer!==null||this.timer!==null||!this.isOnline())return;
+   const epoch=this.epoch;
+   this.buffering=true;this._notify();
+   this.stallTimer=this.setTimer(()=>{
+    this.stallTimer=null;
+    if(epoch!==this.epoch||!this.wanted||this.blocked||audio.ended)return;
+    const ready=Number(audio.readyState);
+    if(audio.paused||(Number.isFinite(ready)&&ready<3))this._start(true,this._position());
+   },4500);
+  });
   audio.addEventListener('loadedmetadata',()=>{
    if(this.seekTo!==null){try{audio.currentTime=Math.max(0,Math.min(this.seekTo,Number.isFinite(audio.duration)?audio.duration:this.seekTo))}catch{}this.seekTo=null}
    this.onMetadata();
@@ -33,10 +51,11 @@ class BackgroundAudio {
  }
  _notify(){this.onState({wanted:this.wanted,starting:this.starting,buffering:this.buffering,blocked:this.blocked,recoveryNeeded:this.recoveryNeeded})}
  _position(){return this.seekTo??(Number(this.audio.currentTime)||0)}
- _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}}
+ _cancelStall(){if(this.stallTimer!==null){this.clearTimer(this.stallTimer);this.stallTimer=null}}
+ _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}this._cancelStall()}
  _start(replace,position=0){
   const epoch=++this.epoch;this._cancelRetry();this.wanted=true;this.starting=true;this.buffering=false;this.blocked=false;this.recoveryNeeded=false;
-  if(replace){this.seekTo=position>0?position:null;this.audio.src=this.url}
+  if(replace){this.clearPrefetch();this.seekTo=position>0?position:null;this.audio.src=this.url}
   // Call play in the same event/gesture stack. Do not await metadata, UI or a timer.
   let pending;try{pending=this.audio.play()}catch(error){this._fail(error,epoch);return Promise.resolve(false)}
   this._notify();
@@ -63,7 +82,7 @@ class BackgroundAudio {
   }
   this.recoveryNeeded=true;
   if(!this.isOnline()){this._notify();this.onProblem('Sin conexión. La reproducción continuará cuando vuelva la red.');return}
-  if(this.retries>=2||this.audio.error?.code===4||this.audio.error?.code===3){
+  if(this.retries>=3||this.audio.error?.code===4||this.audio.error?.code===3){
    this._notify();this.onProblem('No se pudo cargar el audio. Puedes reintentar con Play o elegir otra canción.');return;
   }
   this.retries++;const position=this._position();
