@@ -7,6 +7,37 @@ const MAX_UPLOAD_BYTES = 95 * 1024 * 1024; // below Free plan 100 MB request bod
 const INITIAL_ARTISTS = ['Neggoneko', 'erizo eskizo', 'xAMMO', 'TGT', 'Perrancos', 'Dasito'];
 const ARTIST_CATALOG_KEY = 'artists_catalog_initialized';
 const artistSeeds = new WeakMap();
+const dailyPlaysReady = new WeakMap();
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+function ensureDailyPlays(env) {
+  let ready = dailyPlaysReady.get(env.DB);
+  if (!ready) {
+    ready = env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS daily_plays (day_key TEXT NOT NULL, track_id TEXT NOT NULL, plays INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (day_key, track_id))`),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_daily_plays_day ON daily_plays(day_key, plays DESC)`),
+    ]).catch(error => { dailyPlaysReady.delete(env.DB); throw error; });
+    dailyPlaysReady.set(env.DB, ready);
+  }
+  return ready;
+}
+async function recordTrackPlay(env, trackId) {
+  const id = String(trackId || '').trim();
+  if (!id || id.length > 120) return json({ error: 'ID no válido.' }, 400);
+  await ensureDailyPlays(env);
+  const exists = await env.DB.prepare(`SELECT id FROM tracks WHERE id=?`).bind(id).first();
+  if (!exists) return json({ error: 'Canción no encontrada.' }, 404);
+  const day = todayKey();
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare(`
+    INSERT INTO daily_plays (day_key, track_id, plays, updated_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT(day_key, track_id) DO UPDATE SET plays = daily_plays.plays + 1, updated_at = excluded.updated_at
+  `).bind(day, id, now).run();
+  const row = await env.DB.prepare(`SELECT plays FROM daily_plays WHERE day_key=? AND track_id=?`).bind(day, id).first();
+  return json({ ok: true, track_id: id, day_key: day, plays: Number(row?.plays || 1) });
+}
 function ensureArtists(env) {
   let ready = artistSeeds.get(env.DB);
   if (!ready) {
@@ -72,6 +103,8 @@ async function handleApi(request, env, url) {
   if (path === '/api/auth/login' && method === 'POST') return login(request, env);
   if (path === '/api/auth/logout' && method === 'POST') return logout();
   if (path === '/api/bootstrap' && method === 'GET') return bootstrap(env);
+  const playMatch = path.match(/^\/api\/tracks\/([^/]+)\/play$/);
+  if (playMatch && method === 'POST') return recordTrackPlay(env, decodeURIComponent(playMatch[1]));
 
   const authenticated = await isAuthenticated(request, env);
   if (!authenticated) return json({ error: 'Inicia sesión para editar.' }, 401);
@@ -79,6 +112,8 @@ async function handleApi(request, env, url) {
 
   if (path === '/api/storage' && method === 'GET') return storageStatus(env);
   if (path === '/api/storage/recount' && method === 'POST') return recountStorage(env);
+  if (path === '/api/settings/messages' && method === 'PUT') return updateSiteMessages(request, env);
+  if (path === '/api/settings/boost' && method === 'PUT') return updateTrackBoost(request, env);
   if (path === '/api/upload' && method === 'POST') return uploadFile(request, env, url);
   if (path === '/api/files' && method === 'DELETE') return deleteFileEndpoint(env, url);
 
@@ -145,7 +180,9 @@ async function isAuthenticated(request, env) {
 
 async function bootstrap(env) {
   await ensureArtists(env);
-  const [trackResult, albumResult, artistResult] = await Promise.all([
+  await ensureDailyPlays(env).catch(() => {});
+  const day = todayKey();
+  const [trackResult, albumResult, artistResult, settingsResult, dailyResult] = await Promise.all([
     env.DB.prepare(`
       SELECT t.id, t.title, t.album_id, t.track_number, t.duration_seconds,
              t.audio_key, t.cover_key, t.created_at, t.updated_at,
@@ -156,6 +193,8 @@ async function bootstrap(env) {
     `).all(),
     env.DB.prepare(`SELECT id, title, cover_key, created_at, updated_at FROM albums ORDER BY created_at DESC`).all(),
     env.DB.prepare(`SELECT name, photo_key, bio, sort_order FROM artists ORDER BY sort_order, name`).all(),
+    env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN ('site_messages','track_boosts')`).all().catch(() => ({ results: [] })),
+    env.DB.prepare(`SELECT track_id, plays FROM daily_plays WHERE day_key=? ORDER BY plays DESC LIMIT 100`).bind(day).all().catch(() => ({ results: [] })),
   ]);
 
   const map = new Map();
@@ -177,10 +216,22 @@ async function bootstrap(env) {
     if (row.artist_name) map.get(row.id).artists.push(row.artist_name);
   }
 
+  let messages = null;
+  let trackBoosts = {};
+  for (const row of settingsResult?.results || []) {
+    try {
+      const parsed = JSON.parse(row.value);
+      if (row.key === 'site_messages' && parsed && typeof parsed === 'object') messages = parsed;
+      if (row.key === 'track_boosts' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) trackBoosts = parsed;
+    } catch {}
+  }
+
   return json({
     tracks: [...map.values()],
     albums: albumResult.results || [],
     artists: artistResult.results || [],
+    settings: { messages, track_boosts: trackBoosts },
+    daily_plays: (dailyResult?.results || []).map(r => ({ track_id: r.track_id, plays: Number(r.plays || 0) })),
   }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -663,6 +714,50 @@ async function getStorageBytes(env) {
 async function setStorageBytes(env, bytes) {
   await env.DB.prepare(`INSERT INTO app_settings(key,value) VALUES('storage_bytes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
     .bind(String(Math.max(0, Math.floor(bytes)))).run();
+}
+
+async function readJsonSetting(env, key, fallback) {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM app_settings WHERE key=?`).bind(key).first();
+    if (!row?.value) return fallback;
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJsonSetting(env, key, value) {
+  await env.DB.prepare(`INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+    .bind(key, JSON.stringify(value)).run();
+}
+
+async function updateSiteMessages(request, env) {
+  const body = await readJson(request);
+  const messages = {
+    hero_title: cleanText(body.hero_title, 160) || 'La música de la clika, en un solo sitio.',
+    top_subtitle: cleanText(body.top_subtitle, 100) || 'La biblioteca de la clika.',
+    banner_badge: cleanText(body.banner_badge, 40),
+    banner_text: cleanText(body.banner_text, 280),
+    banner_visible: body.banner_visible !== false,
+  };
+  await writeJsonSetting(env, 'site_messages', messages);
+  return json({ ok: true, messages });
+}
+
+async function updateTrackBoost(request, env) {
+  const body = await readJson(request);
+  const trackId = typeof body.track_id === 'string' ? body.track_id.trim() : '';
+  const rawBoost = Number(body.boost);
+  if (!trackId || trackId.length > 100 || !Number.isFinite(rawBoost)) {
+    return json({ error: 'Datos de volumen no válidos.' }, 400);
+  }
+  const boost = Math.max(0, Math.min(300, Math.round(rawBoost)));
+  const boosts = await readJsonSetting(env, 'track_boosts', {});
+  if (boost === 100) delete boosts[trackId];
+  else boosts[trackId] = boost;
+  await writeJsonSetting(env, 'track_boosts', boosts);
+  return json({ ok: true, track_id: trackId, boost, track_boosts: boosts });
 }
 
 function getStorageLimit(env) {

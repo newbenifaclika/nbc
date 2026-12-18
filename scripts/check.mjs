@@ -10,7 +10,6 @@ const checks=[
   ['No Supabase in frontend',!/supabase/i.test(js+html)],
   ['No lyrics feature',!/lyrics|letra/i.test(js+html)],
   ['No sharing feature',!/navigator\.share|shareTrack|shareAlbum|shareArtist/i.test(js+html)],
-  ['No stats/play-count feature',!/play_count|reproducciones/i.test(js+html)],
   ['D1 schema has tracks',/CREATE TABLE IF NOT EXISTS tracks/.test(schema)],
   ['Worker has R2 media range',/range: request\.headers/.test(worker)],
   ['Worker has signed session',/HttpOnly; Secure; SameSite=Strict/.test(worker)],
