@@ -15,7 +15,7 @@ function stripMp3Metadata(arrayBuffer){
  // Advance to the first valid MPEG audio frame sync word (up to 4096 bytes).
  const scanLimit=Math.min(end-4,start+4096);
  for(let i=start;i<=scanLimit;i++){
-  if(bytes[i]===0xFF&&(bytes[i+1]&0xE0)===0xE0&&(bytes[i+1]&0x06)!==0&&(bytes[i+2]&0xF0)!==0xF0&&(bytes[i+2]&0x0C)!==0x0C){
+  if(bytes[i]===0xFF&&(bytes[i+1]&0xE0)===0xE0&&(bytes[i+1]&0x18)!==0x08&&(bytes[i+1]&0x06)!==0&&(bytes[i+2]&0xF0)!==0xF0&&(bytes[i+2]&0x0C)!==0x0C){
    start=i;break;
   }
  }
@@ -59,7 +59,7 @@ class BackgroundAudio {
    createAudio,isOnline,setTimer,clearTimer
   });
   this.wanted=false;this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;
-  this.epoch=0;this.failedEpoch=0;this.retries=0;this.timer=null;this.stallTimer=null;this.stallPos=0;
+  this.epoch=0;this.failedEpoch=0;this.retries=0;this.timer=null;this.stallTimer=null;this._kickTimer=null;this.stallPos=0;
   this.url='';this.seekTo=null;this.warmer=null;this.warmUrl='';
   this.repeat=false;
   this._mseActive=false;this._mseDisabled=false;this._mse=null;this._sb=null;this._mseBlobUrl='';
@@ -166,7 +166,7 @@ class BackgroundAudio {
    this._isMp3Url(url)
   );
  }
- isContinuous(){return Boolean(this._mseActive&&this._segments.length>0&&this._activeIndex>=0)}
+ isContinuous(){return Boolean(this._mseActive)}
  activeSegment(){return this._mseActive&&this._activeIndex>=0?(this._segments[this._activeIndex]||null):null}
  setPendingMeta(meta){this._targetMeta=meta||null}
  getDuration(){
@@ -217,6 +217,7 @@ class BackgroundAudio {
  }
  _teardownMse(){
   this._mseGen++;
+  this._cancelKick();
   this._abortInFlight();
   const blobUrl=this._mseBlobUrl;
   this._mseActive=false;
@@ -364,9 +365,15 @@ class BackgroundAudio {
     sb.appendBuffer(bytes);
     if(sb.updating)await this._waitUpdateEnd(sb);
    }
-   const range=this._bufferedRangeContaining(sb,startAt+0.05);
-   const afterEnd=range?range.end:this._bufferedEnd(sb);
-   const actualStart=Math.max(0,startAt);
+   let actualStart=Math.max(0,startAt);
+   let afterEnd;
+   if(timestampOffset===0&&sb.buffered&&sb.buffered.length>0){
+    actualStart=sb.buffered.start(0);
+    afterEnd=sb.buffered.end(sb.buffered.length-1);
+   }else{
+    const range=this._bufferedRangeContaining(sb,startAt+0.05);
+    afterEnd=range?range.end:this._bufferedEnd(sb);
+   }
    const actualEnd=Math.max(actualStart+0.1,afterEnd);
    return {start:actualStart,end:actualEnd,duration:Math.max(0.1,actualEnd-actualStart)};
   });
@@ -596,13 +603,32 @@ class BackgroundAudio {
      const seg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration};
      this._segments=[seg];
      this._activeIndex=0;
-     if(initialSeek>0){
-      const targetTime=seg.start+Math.max(0.01,Math.min(initialSeek,Math.max(0.01,seg.duration-0.1)));
-      try{this.audio.currentTime=targetTime}catch{}
-      this.stallPos=targetTime;
-     }
+     const bufStart=this._sb?.buffered?.length?this._sb.buffered.start(0):seg.start;
+     const safeStart=Math.max(bufStart,seg.start);
+     const seekOffset=initialSeek>0
+      ?Math.min(initialSeek,Math.max(0.02,seg.duration-0.1))
+      :Math.min(0.02,Math.max(0,seg.duration-0.1));
+     const targetTime=safeStart+seekOffset;
+     try{this.audio.currentTime=targetTime}catch{}
+     this.stallPos=targetTime;
      this.starting=false;
      this.buffering=false;
+     if(this.audio.paused){
+      try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+     }
+     this._cancelKick();
+     this._kickTimer=this.setTimer(()=>{
+      this._kickTimer=null;
+      if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted||this.audio.ended)return;
+      const cur=Number(this.audio.currentTime)||0,ready=Number(this.audio.readyState);
+      if(this.audio.paused||(cur<=targetTime+0.01&&(!Number.isFinite(ready)||ready<3))){
+       const bStart=this._sb?.buffered?.length?this._sb.buffered.start(0):seg.start;
+       const kickPos=Math.min(Math.max(seg.start,seg.end-0.1),Math.max(bStart+0.05,targetTime+0.04));
+       try{this.audio.currentTime=kickPos}catch{}
+       this.stallPos=kickPos;
+       try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+      }
+     },700);
      this._notify();
      this.onMetadata();
      this._fillAhead(gen);
@@ -754,7 +780,8 @@ class BackgroundAudio {
    if(pos<this.stallPos+0.05&&(audio.paused||!Number.isFinite(currentReady)||currentReady<3))this._stallRecover(epoch);
   },8000);
  }
- _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}this._cancelStall()}
+ _cancelKick(){if(this._kickTimer!==null){this.clearTimer(this._kickTimer);this._kickTimer=null}}
+ _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}this._cancelStall();this._cancelKick()}
  _start(replace,position=0){
   const epoch=++this.epoch;this._cancelRetry();this.wanted=true;this.starting=true;this.buffering=false;this.blocked=false;this.recoveryNeeded=false;this.stallPos=Number(this.audio.currentTime)||0;
   if(replace){

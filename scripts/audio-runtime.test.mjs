@@ -142,7 +142,7 @@ function createMockRanges(list){
   end(i){return list[i][1]}
  };
 }
-function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10}={}){
+function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,initialOffset=0}={}){
  const audio=new Audio(),states=[],changes=[],problems=[],fetched=[],revoked=[],appends=[],removes=[];
  let blobSeq=0,activeSb=null,activeMs=null;
  class MockSourceBuffer{
@@ -157,7 +157,7 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10}={
   appendBuffer(bytes){
    appends.push({len:bytes.byteLength,offset:this.timestampOffset,mode:this.mode});
    if(failAppendOn&&failAppendOn(appends.length))throw new Error('append failed');
-   const start=this._ranges.length?Math.max(this._ranges.at(-1)[1],this.timestampOffset):Math.max(0,this.timestampOffset);
+   const start=this._ranges.length?Math.max(this._ranges.at(-1)[1],this.timestampOffset):Math.max(0,this.timestampOffset+initialOffset);
    const end=start+trackDuration;
    if(this._ranges.length&&start<=this._ranges.at(-1)[1]+0.05)this._ranges.at(-1)[1]=end;
    else this._ranges.push([start,end]);
@@ -285,4 +285,13 @@ test('MSE append failure tears down MediaSource and falls back cleanly to direct
  assert.equal(s.runtime.isContinuous(),false);
  assert.equal(s.audio.src,'/media/one.mp3');
  assert.equal(s.revoked.length,1);
+});
+test('MSE initial MP3 priming offset seeks audio.currentTime inside buffered start(0) so first play never hangs at 0.000',async()=>{
+ const s=setupMse({upcoming:[],initialOffset:0.04,trackDuration:10});
+ const ok=await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ assert.equal(ok,true);
+ assert.equal(s.runtime.isContinuous(),true);
+ assert.equal(s.runtime.activeSegment().start,0.04);
+ assert.equal(s.runtime.getDuration(),10);
+ assert.ok(s.audio.currentTime>=0.04&&s.audio.currentTime<0.2);
 });
