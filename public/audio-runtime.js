@@ -94,6 +94,7 @@ class BackgroundAudio {
    }
    if(audio.paused||audio.ended)return;
    const pos=Number(audio.currentTime)||0,ready=Number(audio.readyState);
+   if(this._kickTimer!==null&&pos>=this.stallPos+0.05)this._cancelKick();
    if(this.stallTimer===null){this.stallPos=pos;return}
    if(pos>=this.stallPos+0.05||(Number.isFinite(ready)&&ready>=3)){
     this.stallPos=pos;
@@ -106,7 +107,14 @@ class BackgroundAudio {
    this._armStallWatch();
   });
   audio.addEventListener('loadedmetadata',()=>{
-   if(!this._mseActive&&this.seekTo!==null){try{audio.currentTime=Math.max(0,Math.min(this.seekTo,Number.isFinite(audio.duration)?audio.duration:this.seekTo))}catch{}this.seekTo=null}
+   if(this._mseActive){
+    const seg=this.activeSegment();
+    if(seg&&(Number(audio.currentTime)||0)<seg.start){
+     const startAt=seg.start+Math.min(0.02,Math.max(0,seg.duration-0.1));
+     try{audio.currentTime=startAt}catch{}
+     this.stallPos=startAt;
+    }
+   }else if(this.seekTo!==null){try{audio.currentTime=Math.max(0,Math.min(this.seekTo,Number.isFinite(audio.duration)?audio.duration:this.seekTo))}catch{}this.seekTo=null}
    this.onMetadata();
   });
   audio.addEventListener('ended',()=>{
@@ -571,7 +579,7 @@ class BackgroundAudio {
   this._abortInFlight();
   const ctrl=this.abortControllerCtor?new this.abortControllerCtor():null;
   this._selectAbort=ctrl;
-  // Case 1: open a fresh continuous MediaSource session synchronously inside the gesture.
+  // Case 1: open a fresh continuous MediaSource session and defer play() until the first append completes.
   if(!this._mseActive||this._mse?.readyState!=='open'){
    this._teardownMse();
    this._selectAbort=ctrl;
@@ -582,22 +590,12 @@ class BackgroundAudio {
     this._selectAbort=null;
     return this._fallbackToDirect(url,initialSeek);
    }
-   let playPromise;
-   try{playPromise=this.audio.play()}catch(err){this._selectAbort=null;this._fail(err,epoch);return Promise.resolve(false)}
    this._notify();
-   let gestureFailed=false,fallbackTriggered=false;
-   const playCheck=Promise.resolve(playPromise).then(()=>true,err=>{
-    gestureFailed=true;
-    if(err?.name==='NotAllowedError'||isAbortError(err)){this._fail(err,epoch);return false}
-    if(gen===this._mseGen&&epoch===this.epoch&&this.wanted){fallbackTriggered=true;return this._fallbackToDirect(url,initialSeek)}
-    return false;
-   });
    return (async()=>{
     try{
      const [,bytes]=await Promise.all([this._mseReadyPromise,this._fetchMp3Bytes(url,ctrl?.signal)]);
      if(this._selectAbort===ctrl)this._selectAbort=null;
-     if(fallbackTriggered)return await playCheck;
-     if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted||gestureFailed)return false;
+     if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
      const res=await this._appendBytes(gen,bytes,{timestampOffset:0});
      if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
      const seg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration};
@@ -611,30 +609,39 @@ class BackgroundAudio {
      const targetTime=safeStart+seekOffset;
      try{this.audio.currentTime=targetTime}catch{}
      this.stallPos=targetTime;
+     let playPromise;
+     try{
+      playPromise=this.audio.play();
+      await playPromise;
+     }catch(playErr){
+      if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
+      if(playErr?.name==='NotAllowedError'||isAbortError(playErr)){this._fail(playErr,epoch);return false}
+      return this._fallbackToDirect(url,initialSeek);
+     }
+     if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
      this.starting=false;
      this.buffering=false;
-     if(this.audio.paused){
-      try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
-     }
      this._cancelKick();
      this._kickTimer=this.setTimer(()=>{
       this._kickTimer=null;
       if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted||this.audio.ended)return;
-      const cur=Number(this.audio.currentTime)||0,ready=Number(this.audio.readyState);
-      if(this.audio.paused||(cur<=targetTime+0.01&&(!Number.isFinite(ready)||ready<3))){
+      const cur=Number(this.audio.currentTime)||0;
+      if(this.audio.paused||cur<=targetTime+0.01){
        const bStart=this._sb?.buffered?.length?this._sb.buffered.start(0):seg.start;
        const kickPos=Math.min(Math.max(seg.start,seg.end-0.1),Math.max(bStart+0.05,targetTime+0.04));
+       this.starting=true;
+       try{this.audio.pause?.()}catch{}
        try{this.audio.currentTime=kickPos}catch{}
        this.stallPos=kickPos;
-       try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+       let kp;
+       try{kp=this.audio.play()}catch{if(epoch===this.epoch)this.starting=false;return}
+       Promise.resolve(kp).then(()=>{if(epoch===this.epoch)this.starting=false},()=>{if(epoch===this.epoch)this.starting=false});
       }
-     },700);
+     },800);
      this._notify();
      this.onMetadata();
      this._fillAhead(gen);
-     const playOk=await playCheck;
-     if(fallbackTriggered)return playOk;
-     return epoch===this.epoch&&this.wanted&&!gestureFailed;
+     return true;
     }catch(err){
      if(this._selectAbort===ctrl)this._selectAbort=null;
      if(isAbortError(err)||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;

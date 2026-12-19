@@ -219,12 +219,14 @@ test('stripMp3Metadata removes leading ID3v2 and trailing ID3v1 while preserving
  assert.equal(stripped[0],0xFF);
  assert.equal((stripped[1]&0xE0),0xE0);
 });
-test('continuous MSE select opens one blob URL, calls play synchronously, and appends 2 upcoming tracks',async()=>{
+test('continuous MSE select opens one blob URL, defers play until first appendBuffer, and appends 2 upcoming tracks',async()=>{
  const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1},{id:'t3',url:'/media/three.mp3',queueIndex:2}]});
  const p=s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
  assert.match(s.audio.src,/^blob:nbc-1$/);
- assert.equal(s.audio.calls[1],'play:blob:nbc-1');
+ assert.equal(s.audio.calls.includes('play:blob:nbc-1'),false);
  assert.equal(await p,true);
+ assert.ok(s.appends.length>=1);
+ assert.equal(s.audio.calls.includes('play:blob:nbc-1'),true);
  await flush();
  assert.equal(s.audio.src,'blob:nbc-1');
  assert.equal(s.appends.length,3);
