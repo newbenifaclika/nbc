@@ -191,7 +191,12 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,in
   createObjectURL:ms=>{const u='blob:nbc-'+(++blobSeq);queueMicrotask(()=>ms._open());return u},
   revokeObjectURL:u=>revoked.push(u)
  };
- const fetchImpl=async url=>{
+ class MockAbortController{
+  constructor(){this.signal={aborted:false}}
+  abort(){this.signal.aborted=true}
+ }
+ const fetchImpl=async(url,opts)=>{
+  if(opts?.signal?.aborted){const err=new Error('Aborted');err.name='AbortError';throw err}
   fetched.push(url);
   if(fetchMap[url])return fetchMap[url]();
   return {ok:true,status:200,arrayBuffer:async()=>makeSyntheticMp3(400,{id3v2Bytes:64,id3v1:true})};
@@ -204,6 +209,7 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,in
   onProblem:p=>problems.push(p),
   getUpcoming:()=>upcoming,
   mediaSourceCtor:MockMediaSource,
+  abortControllerCtor:MockAbortController,
   fetchImpl,
   urlApi,
   setTimer,
@@ -329,4 +335,24 @@ test('MSE first-play recovery auto-executes Pause then Resume when initial play(
  assert.equal(s.runtime.wanted,true);
  assert.equal(s.runtime.starting,false);
  assert.ok(s.audio.calls.includes('pause'));
+});
+test('MSE Case 2 jump records real buffered start and seek(0) stays inside buffered range',async()=>{
+ const s=setupMse({upcoming:[],initialOffset:0.04,trackDuration:10});
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ await flush();
+ const sb=s.getSb();
+ const origAppend=sb.appendBuffer.bind(sb);
+ sb.appendBuffer=bytes=>{
+  const ts=sb.timestampOffset;
+  origAppend(bytes);
+  const last=sb._ranges.at(-1);
+  if(last&&last[0]<=ts+0.01){last[0]=ts+0.04;last[1]=ts+10.04}
+ };
+ await s.runtime.select('/media/jump.mp3',{id:'jump',queueIndex:0});
+ await flush();
+ const seg=s.runtime.activeSegment();
+ const rangeStart=sb.buffered.start(sb.buffered.length-1);
+ assert.ok(seg.start>=rangeStart-0.01);
+ s.runtime.seek(0);
+ assert.ok(s.audio.currentTime>=rangeStart+0.019);
 });

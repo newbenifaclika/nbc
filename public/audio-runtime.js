@@ -205,10 +205,16 @@ class BackgroundAudio {
    const seg=this.activeSegment();
    if(!seg)return;
    const rel=Math.max(0,Math.min(Math.max(0,seg.duration-0.05),raw));
-   const abs=seg.start+rel;
+   const range=this._bufferedRangeContaining(this._sb,seg.start+0.05);
+   const safeFloor=Math.max(seg.start,range?range.start:seg.start)+Math.min(0.02,Math.max(0,seg.duration-0.1));
+   const maxCeil=Math.max(safeFloor,seg.end-0.05);
+   const abs=Math.max(safeFloor,Math.min(maxCeil,seg.start+rel));
    if(fastSeek&&typeof this.audio.fastSeek==='function')this.audio.fastSeek(abs);
    else this.audio.currentTime=abs;
    this.stallPos=abs;
+   if(this.wanted&&this.audio.paused&&!this.starting&&!this.blocked&&!this.recoveryNeeded){
+    try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+   }
    return;
   }
   const d=this.getDuration(),target=d?Math.max(0,Math.min(d,raw)):Math.max(0,raw);
@@ -629,12 +635,10 @@ class BackgroundAudio {
   }
   this.starting=true;
   this.buffering=true;
-  this._abortInFlight();
-  const ctrl=this.abortControllerCtor?new this.abortControllerCtor():null;
-  this._selectAbort=ctrl;
   // Case 1: open a fresh continuous MediaSource session and defer play() until the first append completes.
   if(!this._mseActive||this._mse?.readyState!=='open'){
    this._teardownMse();
+   const ctrl=this.abortControllerCtor?new this.abortControllerCtor():null;
    this._selectAbort=ctrl;
    const gen=++this._mseGen;
    try{
@@ -700,6 +704,9 @@ class BackgroundAudio {
    })();
   }
   // Case 2: active open MSE session; jump to unbuffered track without swapping audio.src.
+  this._abortInFlight();
+  const ctrl=this.abortControllerCtor?new this.abortControllerCtor():null;
+  this._selectAbort=ctrl;
   const gen=this._mseGen;
   this._notify();
   return (async()=>{
@@ -730,11 +737,13 @@ class BackgroundAudio {
       if(sb.updating)await this._waitUpdateEnd(sb);
       const r=this._bufferedRangeContaining(sb,retryAt+0.05);
       const ae=r?r.end:this._bufferedEnd(sb);
-      return {start:retryAt,end:Math.max(retryAt+0.1,ae),duration:Math.max(0.1,ae-retryAt)};
+      const actualStart=r?Math.max(retryAt,r.start):retryAt;
+      return {start:actualStart,end:Math.max(actualStart+0.1,ae),duration:Math.max(0.1,ae-actualStart)};
      }
      const range=this._bufferedRangeContaining(sb,appendAt+0.05);
      const afterEnd=range?range.end:this._bufferedEnd(sb);
-     return {start:appendAt,end:Math.max(appendAt+0.1,afterEnd),duration:Math.max(0.1,afterEnd-appendAt)};
+     const actualStart=range?Math.max(appendAt,range.start):appendAt;
+     return {start:actualStart,end:Math.max(actualStart+0.1,afterEnd),duration:Math.max(0.1,afterEnd-actualStart)};
     });
     if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
     const newSeg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration};
