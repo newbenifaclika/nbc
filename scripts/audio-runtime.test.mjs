@@ -142,7 +142,7 @@ function createMockRanges(list){
   end(i){return list[i][1]}
  };
 }
-function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,initialOffset=0}={}){
+function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,initialOffset=0,setTimer=setTimeout,clearTimer=clearTimeout}={}){
  const audio=new Audio(),states=[],changes=[],problems=[],fetched=[],revoked=[],appends=[],removes=[];
  let blobSeq=0,activeSb=null,activeMs=null;
  class MockSourceBuffer{
@@ -206,6 +206,8 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,in
   mediaSourceCtor:MockMediaSource,
   fetchImpl,
   urlApi,
+  setTimer,
+  clearTimer,
   isOnline:()=>true
  });
  return {audio,runtime,states,changes,problems,fetched,revoked,appends,removes,getSb:()=>activeSb,getMs:()=>activeMs,setUpcoming:u=>{upcoming=u}};
@@ -296,4 +298,35 @@ test('MSE initial MP3 priming offset seeks audio.currentTime inside buffered sta
  assert.equal(s.runtime.activeSegment().start,0.04);
  assert.equal(s.runtime.getDuration(),10);
  assert.ok(s.audio.currentTime>=0.04&&s.audio.currentTime<0.2);
+});
+test('MSE first-play recovery auto-executes Pause then Resume when initial play() hangs',async()=>{
+ const timers=new Map(),delays=[];let nextId=0;
+ const setTimer=(fn,ms)=>{const id=++nextId;timers.set(id,{fn,ms});delays.push(ms);return id};
+ const clearTimer=id=>timers.delete(id);
+ const runNext=()=>{const entry=[...timers.entries()][0];assert.ok(entry,'expected timer');timers.delete(entry[0]);entry[1].fn();return entry[1].ms};
+ const s=setupMse({upcoming:[],setTimer,clearTimer,trackDuration:10});
+ let playCount=0;
+ const origPlay=s.audio.play.bind(s.audio);
+ s.audio.play=()=>{
+  playCount++;
+  s.audio.calls.push('play:'+s.audio.src);
+  s.audio.paused=false;
+  if(playCount===1)return new Promise(()=>{});
+  return origPlay();
+ };
+ s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ await flush();
+ assert.equal(playCount,1);
+ assert.equal(s.runtime.wanted,true);
+ assert.equal(s.runtime.starting,true);
+ assert.equal(runNext(),350);
+ assert.equal(s.audio.paused,true);
+ assert.equal(s.runtime.wanted,true);
+ assert.equal(runNext(),60);
+ await flush();
+ assert.equal(playCount,2);
+ assert.equal(s.audio.paused,false);
+ assert.equal(s.runtime.wanted,true);
+ assert.equal(s.runtime.starting,false);
+ assert.ok(s.audio.calls.includes('pause'));
 });
