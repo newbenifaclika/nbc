@@ -121,3 +121,168 @@ test('nearEnd pause 0.75s before duration does not prematurely clear wanted befo
  mid.audio.emit('pause');
  assert.equal(mid.runtime.wanted,false);
 });
+
+function makeSyntheticMp3(frameBytes=400,{id3v2Bytes=0,id3v1=false}={}){
+ const header=id3v2Bytes>0?10+id3v2Bytes:0;
+ const tail=id3v1?128:0;
+ const buf=new Uint8Array(header+frameBytes+tail);
+ if(id3v2Bytes>0){
+  buf[0]=0x49;buf[1]=0x44;buf[2]=0x33;buf[3]=3;buf[4]=0;buf[5]=0;
+  buf[6]=(id3v2Bytes>>21)&0x7f;buf[7]=(id3v2Bytes>>14)&0x7f;
+  buf[8]=(id3v2Bytes>>7)&0x7f;buf[9]=id3v2Bytes&0x7f;
+ }
+ buf[header]=0xFF;buf[header+1]=0xFB;buf[header+2]=0x90;buf[header+3]=0x00;
+ if(id3v1){const s=header+frameBytes;buf[s]=0x54;buf[s+1]=0x41;buf[s+2]=0x47}
+ return buf.buffer;
+}
+function createMockRanges(list){
+ return {
+  get length(){return list.length},
+  start(i){return list[i][0]},
+  end(i){return list[i][1]}
+ };
+}
+function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10}={}){
+ const audio=new Audio(),states=[],changes=[],problems=[],fetched=[],revoked=[],appends=[],removes=[];
+ let blobSeq=0,activeSb=null,activeMs=null;
+ class MockSourceBuffer{
+  constructor(){
+   this.mode='segments';this.updating=false;this.timestampOffset=0;this.events={};this._ranges=[];
+   this.buffered=createMockRanges(this._ranges);
+   activeSb=this;
+  }
+  addEventListener(type,fn){(this.events[type]||=[]).push(fn)}
+  removeEventListener(type,fn){if(this.events[type])this.events[type]=this.events[type].filter(x=>x!==fn)}
+  _emit(type){const list=this.events[type]||[];this.events[type]=[];for(const fn of list)fn()}
+  appendBuffer(bytes){
+   appends.push({len:bytes.byteLength,offset:this.timestampOffset,mode:this.mode});
+   if(failAppendOn&&failAppendOn(appends.length))throw new Error('append failed');
+   const start=this._ranges.length?Math.max(this._ranges.at(-1)[1],this.timestampOffset):Math.max(0,this.timestampOffset);
+   const end=start+trackDuration;
+   if(this._ranges.length&&start<=this._ranges.at(-1)[1]+0.05)this._ranges.at(-1)[1]=end;
+   else this._ranges.push([start,end]);
+   this.timestampOffset=end;
+   this.updating=true;
+   queueMicrotask(()=>{this.updating=false;this._emit('updateend')});
+  }
+  remove(start,end){
+   removes.push([start,end]);
+   const next=[];
+   for(const [s,e] of this._ranges){
+    if(e<=start||s>=end){next.push([s,e]);continue}
+    if(s<start)next.push([s,start]);
+    if(e>end)next.push([end,e]);
+   }
+   this._ranges=next;
+   this.buffered=createMockRanges(this._ranges);
+   this.updating=true;
+   queueMicrotask(()=>{this.updating=false;this._emit('updateend')});
+  }
+ }
+ class MockMediaSource{
+  static isTypeSupported(mime){return mime==='audio/mpeg'}
+  constructor(){this.readyState='closed';this.events={};this.sourceBuffers=[];activeMs=this}
+  addEventListener(type,fn){(this.events[type]||=[]).push(fn)}
+  removeEventListener(type,fn){if(this.events[type])this.events[type]=this.events[type].filter(x=>x!==fn)}
+  addSourceBuffer(mime){assert.equal(mime,'audio/mpeg');const sb=new MockSourceBuffer();this.sourceBuffers.push(sb);return sb}
+  _open(){this.readyState='open';const list=this.events.sourceopen||[];this.events.sourceopen=[];for(const fn of list)fn()}
+ }
+ const urlApi={
+  createObjectURL:ms=>{const u='blob:nbc-'+(++blobSeq);queueMicrotask(()=>ms._open());return u},
+  revokeObjectURL:u=>revoked.push(u)
+ };
+ const fetchImpl=async url=>{
+  fetched.push(url);
+  if(fetchMap[url])return fetchMap[url]();
+  return {ok:true,status:200,arrayBuffer:async()=>makeSyntheticMp3(400,{id3v2Bytes:64,id3v1:true})};
+ };
+ const runtime=new Runtime({
+  audio,
+  continuousStream:true,
+  onState:s=>states.push(s),
+  onSegmentChange:seg=>changes.push(seg),
+  onProblem:p=>problems.push(p),
+  getUpcoming:()=>upcoming,
+  mediaSourceCtor:MockMediaSource,
+  fetchImpl,
+  urlApi,
+  isOnline:()=>true
+ });
+ return {audio,runtime,states,changes,problems,fetched,revoked,appends,removes,getSb:()=>activeSb,getMs:()=>activeMs,setUpcoming:u=>{upcoming=u}};
+}
+async function flush(){for(let i=0;i<12;i++)await new Promise(setImmediate)}
+
+test('stripMp3Metadata removes leading ID3v2 and trailing ID3v1 while preserving MPEG sync frame',()=>{
+ const raw=makeSyntheticMp3(400,{id3v2Bytes:120,id3v1:true});
+ const stripped=Runtime.stripMp3Metadata(raw);
+ assert.equal(stripped.byteLength,400);
+ assert.equal(stripped[0],0xFF);
+ assert.equal((stripped[1]&0xE0),0xE0);
+});
+test('continuous MSE select opens one blob URL, calls play synchronously, and appends 2 upcoming tracks',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1},{id:'t3',url:'/media/three.mp3',queueIndex:2}]});
+ const p=s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ assert.match(s.audio.src,/^blob:nbc-1$/);
+ assert.equal(s.audio.calls[1],'play:blob:nbc-1');
+ assert.equal(await p,true);
+ await flush();
+ assert.equal(s.audio.src,'blob:nbc-1');
+ assert.equal(s.appends.length,3);
+ assert.equal(s.appends[0].mode,'sequence');
+ assert.equal(s.appends[0].len,400);
+ assert.deepEqual(s.fetched,['/media/one.mp3','/media/two.mp3','/media/three.mp3']);
+ assert.equal(s.runtime.isContinuous(),true);
+ assert.equal(s.runtime.getDuration(),10);
+});
+test('advancing across MSE segments triggers onSegmentChange, updates relative timing, evicts old segments, and fills ahead',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1},{id:'t3',url:'/media/three.mp3',queueIndex:2}]});
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ await flush();
+ s.setUpcoming([{id:'t3',url:'/media/three.mp3',queueIndex:2},{id:'t4',url:'/media/four.mp3',queueIndex:3}]);
+ s.audio.currentTime=10.1;s.audio.emit('timeupdate');await flush();
+ assert.equal(s.changes.at(-1).id,'t2');
+ assert.ok(Math.abs(s.runtime.getPosition()-0.1)<0.05);
+ assert.equal(s.fetched.includes('/media/four.mp3'),true);
+ s.setUpcoming([{id:'t4',url:'/media/four.mp3',queueIndex:3},{id:'t5',url:'/media/five.mp3',queueIndex:4}]);
+ s.audio.currentTime=20.2;s.audio.emit('timeupdate');await flush();
+ assert.equal(s.changes.at(-1).id,'t3');
+ assert.ok(s.removes.length>=1);
+});
+test('selecting an already-buffered next or previous MSE segment seeks directly without refetching or swapping src',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1},{id:'t3',url:'/media/three.mp3',queueIndex:2}]});
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});await flush();
+ const fetchCount=s.fetched.length;
+ await s.runtime.select('/media/two.mp3',{id:'t2',queueIndex:1});
+ assert.equal(s.audio.src,'blob:nbc-1');
+ assert.equal(s.fetched.length,fetchCount);
+ assert.ok(s.audio.currentTime>=10&&s.audio.currentTime<11);
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ assert.equal(s.audio.src,'blob:nbc-1');
+ assert.equal(s.fetched.length,fetchCount);
+ assert.ok(s.audio.currentTime<1);
+});
+test('MSE repeat keeps audio.loop false and loops currentTime back to segment start',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1}]});
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});await flush();
+ s.runtime.setRepeat(true);
+ assert.equal(s.audio.loop,false);
+ s.audio.currentTime=9.85;s.audio.emit('timeupdate');
+ assert.ok(s.audio.currentTime<0.5);
+ assert.equal(s.changes.length,0);
+});
+test('syncQueue trims stale future buffered segments and appends the newly queued track',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/two.mp3',queueIndex:1},{id:'t3',url:'/media/three.mp3',queueIndex:2}]});
+ await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});await flush();
+ s.runtime.syncQueue([{id:'manual',url:'/media/manual.mp3',queueIndex:1},{id:'t2',url:'/media/two.mp3',queueIndex:2}]);
+ await flush();
+ assert.ok(s.removes.length>=1);
+ assert.equal(s.fetched.includes('/media/manual.mp3'),true);
+});
+test('MSE append failure tears down MediaSource and falls back cleanly to direct audio.src',async()=>{
+ const s=setupMse({upcoming:[],failAppendOn:n=>n===1});
+ const ok=await s.runtime.select('/media/one.mp3',{id:'t1',queueIndex:0});
+ assert.equal(ok,true);
+ assert.equal(s.runtime.isContinuous(),false);
+ assert.equal(s.audio.src,'/media/one.mp3');
+ assert.equal(s.revoked.length,1);
+});
