@@ -142,23 +142,28 @@ function createMockRanges(list){
   end(i){return list[i][1]}
  };
 }
-function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,initialOffset=0,setTimer=setTimeout,clearTimer=clearTimeout}={}){
+function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,initialOffset=0,setTimer=setTimeout,clearTimer=clearTimeout,quotaBytes=Infinity,chunkSecPerByte=0}={}){
  const audio=new Audio(),states=[],changes=[],problems=[],fetched=[],revoked=[],appends=[],removes=[];
- let blobSeq=0,activeSb=null,activeMs=null;
+ let blobSeq=0,activeSb=null,activeMs=null,maxLiveBytes=0;
  class MockSourceBuffer{
   constructor(){
-   this.mode='segments';this.updating=false;this.timestampOffset=0;this.events={};this._ranges=[];
+   this.mode='segments';this.updating=false;this.timestampOffset=0;this.events={};this._ranges=[];this._chunks=[];
    this.buffered=createMockRanges(this._ranges);
    activeSb=this;
   }
+  get liveBytes(){return this._chunks.reduce((sum,c)=>sum+c.bytes,0)}
   addEventListener(type,fn){(this.events[type]||=[]).push(fn)}
   removeEventListener(type,fn){if(this.events[type])this.events[type]=this.events[type].filter(x=>x!==fn)}
   _emit(type){const list=this.events[type]||[];this.events[type]=[];for(const fn of list)fn()}
   appendBuffer(bytes){
    appends.push({len:bytes.byteLength,offset:this.timestampOffset,mode:this.mode});
    if(failAppendOn&&failAppendOn(appends.length))throw new Error('append failed');
+   if(this.liveBytes+bytes.byteLength>quotaBytes){const err=new Error('SourceBuffer quota exceeded');err.name='QuotaExceededError';throw err}
    const start=this._ranges.length?Math.max(this._ranges.at(-1)[1],this.timestampOffset):Math.max(0,this.timestampOffset+initialOffset);
-   const end=start+trackDuration;
+   const dur=chunkSecPerByte>0?bytes.byteLength*chunkSecPerByte:trackDuration;
+   const end=start+dur;
+   this._chunks.push({start,end,bytes:bytes.byteLength});
+   maxLiveBytes=Math.max(maxLiveBytes,this.liveBytes);
    if(this._ranges.length&&start<=this._ranges.at(-1)[1]+0.05)this._ranges.at(-1)[1]=end;
    else this._ranges.push([start,end]);
    this.timestampOffset=end;
@@ -174,6 +179,13 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,in
     if(e>end)next.push([end,e]);
    }
    this._ranges=next;
+   this._chunks=this._chunks.flatMap(c=>{
+    if(c.end<=start||c.start>=end)return [c];
+    const kept=[];const dur=c.end-c.start||1;
+    if(c.start<start)kept.push({start:c.start,end:start,bytes:c.bytes*((start-c.start)/dur)});
+    if(c.end>end)kept.push({start:end,end:c.end,bytes:c.bytes*((c.end-end)/dur)});
+    return kept;
+   });
    this.buffered=createMockRanges(this._ranges);
    this.updating=true;
    queueMicrotask(()=>{this.updating=false;this._emit('updateend')});
@@ -216,7 +228,7 @@ function setupMse({upcoming=[],fetchMap={},failAppendOn=null,trackDuration=10,in
   clearTimer,
   isOnline:()=>true
  });
- return {audio,runtime,states,changes,problems,fetched,revoked,appends,removes,getSb:()=>activeSb,getMs:()=>activeMs,setUpcoming:u=>{upcoming=u}};
+ return {audio,runtime,states,changes,problems,fetched,revoked,appends,removes,getSb:()=>activeSb,getMs:()=>activeMs,getMaxLiveBytes:()=>maxLiveBytes,setUpcoming:u=>{upcoming=u}};
 }
 async function flush(){for(let i=0;i<12;i++)await new Promise(setImmediate)}
 
@@ -355,4 +367,46 @@ test('MSE Case 2 jump records real buffered start and seek(0) stays inside buffe
  assert.ok(seg.start>=rangeStart-0.01);
  s.runtime.seek(0);
  assert.ok(s.audio.currentTime>=rangeStart+0.019);
+});
+test('continuous MSE plays 6 consecutive 3.5 MB songs under a 10 MB quota without changing audio.src',async()=>{
+ const SONG_BYTES=Math.round(3.5*1024*1024);
+ const QUOTA_BYTES=10*1024*1024;
+ const SONG_SEC=180;
+ const songs=['t1','t2','t3','t4','t5','t6'].map((id,i)=>({id,url:`/media/${id}.mp3`,queueIndex:i}));
+ const fetchMap={};
+ for(const song of songs){
+  fetchMap[song.url]=()=>({ok:true,status:200,arrayBuffer:async()=>makeSyntheticMp3(SONG_BYTES)});
+ }
+ const s=setupMse({upcoming:songs.slice(1,3),fetchMap,quotaBytes:QUOTA_BYTES,chunkSecPerByte:SONG_SEC/SONG_BYTES});
+ await s.runtime.select(songs[0].url,songs[0]);
+ await flush();
+ assert.equal(s.audio.src,'blob:nbc-1');
+ for(let i=1;i<songs.length;i++){
+  s.setUpcoming(songs.slice(i+1,i+3));
+  s.audio.currentTime=i*SONG_SEC+45;
+  s.audio.emit('timeupdate');
+  await flush();
+  assert.equal(s.changes.at(-1)?.id,songs[i].id);
+  assert.equal(s.audio.src,'blob:nbc-1');
+  assert.ok(s.getMaxLiveBytes()<=QUOTA_BYTES);
+ }
+ assert.deepEqual(s.changes.map(c=>c.id),['t2','t3','t4','t5','t6']);
+ assert.ok(s.removes.length>=1);
+ assert.ok(s.getMaxLiveBytes()<=QUOTA_BYTES);
+});
+test('seeking to an evicted start of the current MSE segment re-appends cleanly without changing audio.src',async()=>{
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/t2.mp3',queueIndex:1}],trackDuration:120});
+ await s.runtime.select('/media/t1.mp3',{id:'t1',queueIndex:0});
+ await flush();
+ const sb=s.getSb();
+ const fetchBefore=s.fetched.length;
+ sb.remove(0,60);
+ await flush();
+ s.audio.currentTime=80;
+ s.runtime.seek(0);
+ await flush();
+ assert.equal(s.audio.src,'blob:nbc-1');
+ assert.ok(s.fetched.length>fetchBefore);
+ assert.equal(s.runtime.activeSegment().id,'t1');
+ assert.ok(s.audio.currentTime>=s.runtime.activeSegment().start);
 });

@@ -1,4 +1,7 @@
 (()=>{'use strict';
+const MSE_CHUNK_BYTES=512*1024;
+const MSE_SOFT_BUDGET_BYTES=6.5*1024*1024;
+const MSE_PRE_EVICT_BYTES=8*1024*1024;
 function stripMp3Metadata(arrayBuffer){
  const bytes=arrayBuffer instanceof Uint8Array?arrayBuffer:new Uint8Array(arrayBuffer);
  const len=bytes.length;
@@ -66,6 +69,7 @@ class BackgroundAudio {
   this._mseReadyPromise=null;this._mseGen=0;this._opChain=Promise.resolve();
   this._segments=[];this._activeIndex=-1;this._targetMeta=null;
   this._selectAbort=null;this._prefetchAbort=null;this._fillingAhead=false;this._pendingUpcoming=null;this._pendingInitialSeek=0;
+  this._lastEvictAt=0;this._lastFillRetryAt=0;
   audio.preload='auto';
   audio.addEventListener('playing',()=>{
    if(!this.wanted){audio.pause?.();return}
@@ -205,6 +209,11 @@ class BackgroundAudio {
    const seg=this.activeSegment();
    if(!seg)return;
    const rel=Math.max(0,Math.min(Math.max(0,seg.duration-0.05),raw));
+   const bufStart=this._sb?.buffered?.length?this._sb.buffered.start(0):0;
+   if(bufStart>0&&seg.start+rel<bufStart-0.05){
+    this._selectMse(seg.url,{id:seg.id,queueIndex:seg.queueIndex},rel);
+    return;
+   }
    const range=this._bufferedRangeContaining(this._sb,seg.start+0.05);
    const safeFloor=Math.max(seg.start,range?range.start:seg.start)+Math.min(0.02,Math.max(0,seg.duration-0.1));
    const maxCeil=Math.max(safeFloor,seg.end-0.05);
@@ -245,6 +254,8 @@ class BackgroundAudio {
   this._activeIndex=-1;
   this._fillingAhead=false;
   this._pendingUpcoming=null;
+  this._lastEvictAt=0;
+  this._lastFillRetryAt=0;
   this._mseReadyPromise=null;
   this._opChain=Promise.resolve();
   this._sb=null;
@@ -349,41 +360,86 @@ class BackgroundAudio {
   const buf=await res.arrayBuffer();
   return stripMp3Metadata(buf);
  }
+ _estimatedBufferedBytes(){
+  const b=this._sb?.buffered;
+  if(!b||!b.length||!this._segments.length)return 0;
+  const bufStart=b.start(0);
+  let total=0;
+  for(const seg of this._segments){
+   const dur=seg.duration||0,segBytes=seg.bytes||0;
+   if(dur<=0||segBytes<=0||seg.end<=bufStart)continue;
+   const overlap=seg.end-Math.max(seg.start,bufStart);
+   if(overlap>0)total+=segBytes*Math.min(1,overlap/dur);
+  }
+  return total;
+ }
  async _evictBeforeUnsafe(sb,cutEnd){
-  if(cutEnd<=0.2)return 0;
+  const bufStart=sb?.buffered&&sb.buffered.length?sb.buffered.start(0):0;
+  if(cutEnd<=bufStart+0.5)return 0;
   const bEnd=this._bufferedEnd(sb);
   if(bEnd<=0)return 0;
   const removeEnd=Math.min(cutEnd,bEnd);
-  if(removeEnd<=0.1)return 0;
+  if(removeEnd<=bufStart+0.1)return 0;
   sb.remove(0,removeEnd);
   if(sb.updating)await this._waitUpdateEnd(sb);
   let removed=0;
-  while(this._segments.length>0&&this._segments[0].end<=removeEnd+0.15&&removed<this._activeIndex){
+  while(this._segments.length>0&&this._activeIndex>0&&this._segments[0].end<=removeEnd+0.15){
    this._segments.shift();
+   this._activeIndex=Math.max(0,this._activeIndex-1);
    removed++;
   }
-  if(removed>0)this._activeIndex=Math.max(0,this._activeIndex-removed);
   return removed;
+ }
+ _evictPlayedAudio(gen,keepBehindSec=15){
+  return this._enqueueOp(gen,async sb=>{
+   if(gen!==this._mseGen||!this._mseActive)return 0;
+   const cur=Number(this.audio.currentTime)||0;
+   const bufStart=sb?.buffered&&sb.buffered.length?sb.buffered.start(0):0;
+   const cutEnd=Math.max(0,cur-keepBehindSec);
+   if(cutEnd<=bufStart+5)return 0;
+   return this._evictBeforeUnsafe(sb,cutEnd);
+  }).catch(()=>0);
  }
  _appendBytes(gen,bytes,{timestampOffset=null}={}){
   return this._enqueueOp(gen,async sb=>{
-   let startAt=timestampOffset!==null?timestampOffset:this._bufferedEnd(sb);
+   if(this._estimatedBufferedBytes()+bytes.byteLength>MSE_PRE_EVICT_BYTES){
+    const preCut=Math.max(0,(Number(this.audio.currentTime)||0)-10);
+    await this._evictBeforeUnsafe(sb,preCut);
+   }
+   const startAt=timestampOffset!==null?timestampOffset:this._bufferedEnd(sb);
    if(timestampOffset!==null){
     try{sb.timestampOffset=timestampOffset}catch{}
    }
-   try{
-    sb.appendBuffer(bytes);
-    if(sb.updating)await this._waitUpdateEnd(sb);
-   }catch(err){
-    if(!isQuotaError(err))throw err;
-    const cutEnd=Math.max(0,(Number(this.audio.currentTime)||0)-2);
-    await this._evictBeforeUnsafe(sb,cutEnd);
-    startAt=timestampOffset!==null?timestampOffset:this._bufferedEnd(sb);
-    if(timestampOffset!==null){
-     try{sb.timestampOffset=timestampOffset}catch{}
+   const totalLen=bytes.byteLength;
+   let offset=0;
+   while(offset<totalLen){
+    const endOff=Math.min(totalLen,offset+MSE_CHUNK_BYTES);
+    const chunk=totalLen>MSE_CHUNK_BYTES?bytes.subarray(offset,endOff):bytes;
+    try{
+     sb.appendBuffer(chunk);
+     if(sb.updating)await this._waitUpdateEnd(sb);
+    }catch(err){
+     if(!isQuotaError(err))throw err;
+     const cutEnd=Math.max(0,(Number(this.audio.currentTime)||0)-3);
+     await this._evictBeforeUnsafe(sb,cutEnd);
+     try{
+      sb.appendBuffer(chunk);
+      if(sb.updating)await this._waitUpdateEnd(sb);
+     }catch(retryErr){
+      if(isQuotaError(retryErr)&&offset>0){
+       const tailEnd=this._bufferedEnd(sb);
+       if(tailEnd>startAt+0.05){
+        try{
+         sb.remove(startAt,Infinity);
+         if(sb.updating)await this._waitUpdateEnd(sb);
+         sb.timestampOffset=this._bufferedEnd(sb);
+        }catch{}
+       }
+      }
+      throw retryErr;
+     }
     }
-    sb.appendBuffer(bytes);
-    if(sb.updating)await this._waitUpdateEnd(sb);
+    offset=endOff;
    }
    let actualStart=Math.max(0,startAt);
    let afterEnd;
@@ -395,7 +451,7 @@ class BackgroundAudio {
     afterEnd=range?range.end:this._bufferedEnd(sb);
    }
    const actualEnd=Math.max(actualStart+0.1,afterEnd);
-   return {start:actualStart,end:actualEnd,duration:Math.max(0.1,actualEnd-actualStart)};
+   return {start:actualStart,end:actualEnd,duration:Math.max(0.1,actualEnd-actualStart),bytes:totalLen};
   });
  }
  _fallbackToDirect(url,position=0){
@@ -445,32 +501,29 @@ class BackgroundAudio {
     this._targetMeta={id:nextSeg.id,queueIndex:nextSeg.queueIndex};
     this.starting=false;
     this.buffering=false;
+    this._evictPlayedAudio(this._mseGen,15);
     this.onSegmentChange(nextSeg);
-    this._evictOldSegments(this._mseGen);
     this._fillAhead(this._mseGen);
    }
-  }else if(cur>=activeSeg.end-1.0&&!this._fillingAhead&&this.wanted&&!this.repeat){
-   this._fillAhead(this._mseGen);
+  }
+  const now=Date.now();
+  const bufStart=this._sb?.buffered?.length?this._sb.buffered.start(0):0;
+  if(cur-bufStart>30&&now-this._lastEvictAt>=10000){
+   this._lastEvictAt=now;
+   this._evictPlayedAudio(this._mseGen,15);
+  }
+  if(this.wanted&&!this.repeat&&!this._fillingAhead&&this.isOnline()){
+   const aheadCount=this._segments.length-1-this._activeIndex;
+   const bufEnd=this._sb?this._bufferedEnd(this._sb):activeSeg.end;
+   const aheadSec=bufEnd-cur;
+   if((aheadCount<1&&(aheadSec<25||now-this._lastFillRetryAt>=4000))||(aheadCount<2&&aheadSec<90&&this._estimatedBufferedBytes()<MSE_SOFT_BUDGET_BYTES&&now-this._lastFillRetryAt>=10000)){
+    this._lastFillRetryAt=now;
+    this._fillAhead(this._mseGen);
+   }
   }
  }
  _evictOldSegments(gen){
-  const keepFromIdx=Math.max(0,this._activeIndex-1);
-  if(keepFromIdx<=0)return;
-  const cutEnd=Math.max(0,this._segments[keepFromIdx].start-0.15);
-  if(cutEnd<=0.2)return;
-  this._enqueueOp(gen,async sb=>{
-   if(gen!==this._mseGen||!this._mseActive)return;
-   const cur=Number(this.audio.currentTime)||0;
-   if(cur<=cutEnd+0.5)return;
-   const liveKeep=Math.max(0,this._activeIndex-1);
-   if(liveKeep<=0)return;
-   const liveCut=Math.max(0,this._segments[liveKeep].start-0.15);
-   if(liveCut<=0.2||cur<=liveCut+0.5)return;
-   sb.remove(0,liveCut);
-   if(sb.updating)await this._waitUpdateEnd(sb);
-   this._segments.splice(0,liveKeep);
-   this._activeIndex=Math.max(0,this._activeIndex-liveKeep);
-  }).catch(()=>{});
+  this._evictPlayedAudio(gen,15);
  }
  syncQueue(upcomingList){
   if(!this._mseActive||!this._segments.length||this._activeIndex<0)return;
@@ -514,6 +567,7 @@ class BackgroundAudio {
   try{
    while(gen===this._mseGen&&this._mseActive&&this.wanted&&!this.repeat&&this.isOnline()&&(this._segments.length-1-this._activeIndex)<2){
     const slot=this._segments.length-1-this._activeIndex;
+    if(slot>=1&&this._estimatedBufferedBytes()>=MSE_SOFT_BUDGET_BYTES)break;
     const upcoming=list||(this.getUpcoming?.(2)||[]);
     const item=upcoming[slot];
     if(!item||!this._isMp3Url(item.url)||skippedIds.has(item.id))break;
@@ -545,7 +599,10 @@ class BackgroundAudio {
      break;
     }
     if(!res||gen!==this._mseGen||!this._mseActive)break;
-    this._segments.push({id:item.id,url:item.url,queueIndex:item.queueIndex??null,start:res.start,end:res.end,duration:res.duration});
+    this._segments.push({id:item.id,url:item.url,queueIndex:item.queueIndex??null,start:res.start,end:res.end,duration:res.duration,bytes:res.bytes||bytes.byteLength});
+    if(this.wanted&&!this.audio.ended&&this.audio.paused&&!this.starting&&!this.blocked&&!this.recoveryNeeded){
+     try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+    }
    }
   }finally{
    this._fillingAhead=false;
@@ -655,7 +712,7 @@ class BackgroundAudio {
      if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
      const res=await this._appendBytes(gen,bytes,{timestampOffset:0});
      if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
-     const seg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration};
+     const seg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration,bytes:res.bytes||bytes.byteLength};
      this._segments=[seg];
      this._activeIndex=0;
      await this._waitCanPlay(gen,120);
@@ -746,7 +803,7 @@ class BackgroundAudio {
      return {start:actualStart,end:Math.max(actualStart+0.1,afterEnd),duration:Math.max(0.1,afterEnd-actualStart)};
     });
     if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
-    const newSeg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration};
+    const newSeg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:res.start,end:res.end,duration:res.duration,bytes:bytes.byteLength};
     this._segments=[newSeg];
     this._activeIndex=0;
     const targetTime=newSeg.start+Math.max(0.01,Math.min(initialSeek,Math.max(0.01,newSeg.duration-0.1)));
@@ -792,7 +849,12 @@ class BackgroundAudio {
  _stallRecover(epoch){
   if(this._mseActive){
    const seg=this.activeSegment(),cur=Number(this.audio.currentTime)||0;
-   if(seg&&cur>=seg.end-0.5){this._fillAhead(this._mseGen);return}
+   if(seg&&cur>=seg.end-2.0){
+    this._evictPlayedAudio(this._mseGen,5);
+    this._fillAhead(this._mseGen);
+    try{const p=this.audio.play();if(p&&typeof p.catch==='function')p.catch(()=>{})}catch{}
+    return;
+   }
    this._fallbackToDirect(this.url,this.getPosition());
    return;
   }
