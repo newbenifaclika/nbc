@@ -413,3 +413,21 @@ test('seeking to an evicted start of the current MSE segment re-appends cleanly 
  assert.equal(s.runtime.activeSegment().id,'t1');
  assert.ok(s.audio.currentTime>=s.runtime.activeSegment().start);
 });
+test('MSE runtime never invokes setTimer or clearTimer with the instance as this (no Illegal invocation)',async()=>{
+ function strictSet(fn,ms){
+  if(this!==undefined&&this!==globalThis)throw new TypeError('Illegal invocation');
+  return setTimeout(fn,ms);
+ }
+ function strictClear(id){
+  if(this!==undefined&&this!==globalThis)throw new TypeError('Illegal invocation');
+  return clearTimeout(id);
+ }
+ const s=setupMse({upcoming:[{id:'t2',url:'/media/t2.mp3',queueIndex:1}],setTimer:strictSet,clearTimer:strictClear,trackDuration:10});
+ s.audio.readyState=1;
+ const ok=await s.runtime.select('/media/t1.mp3',{id:'t1',queueIndex:0});
+ await flush();
+ assert.equal(ok,true);
+ assert.equal(s.runtime.isContinuous(),true);
+ assert.equal(s.audio.src,'blob:nbc-1');
+ s.runtime.pause();
+});

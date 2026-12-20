@@ -125,13 +125,13 @@ class BackgroundAudio {
   getUpcoming=()=>[],
   onUpcomingError=()=>{},
   mediaSourceCtor=typeof MediaSource==='function'?MediaSource:null,
-  fetchImpl=typeof fetch==='function'?fetch.bind(globalThis):null,
+  fetchImpl=typeof fetch==='function'?(u,o)=>fetch(u,o):null,
   urlApi=typeof URL!=='undefined'?URL:null,
   abortControllerCtor=typeof AbortController==='function'?AbortController:null,
   createAudio=()=>new Audio(),
   isOnline=()=>navigator.onLine,
-  setTimer=setTimeout,
-  clearTimer=clearTimeout
+  setTimer=(fn,ms)=>setTimeout(fn,ms),
+  clearTimer=id=>clearTimeout(id)
  }){
   Object.assign(this,{
    audio,onState,onEnded,onMetadata,onProblem,onUnavailable,
@@ -156,7 +156,7 @@ class BackgroundAudio {
    this.starting=false;this.buffering=false;this.recoveryNeeded=false;this.blocked=false;this.retries=0;
    if(pos>this.stallPos+0.02)this._cancelKick();
    this.stallPos=pos;
-   if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}
+   if(this.timer!==null){this._clearTimer(this.timer);this.timer=null}
    this._cancelStall();
    this._notify();
   });
@@ -792,6 +792,8 @@ class BackgroundAudio {
   this._prefetchNextTrack(gen,explicitUpcoming);
   return this._pumpBuffer(gen,explicitUpcoming);
  }
+ _setTimer(fn,ms){const st=this.setTimer;return st(fn,ms)}
+ _clearTimer(id){const ct=this.clearTimer;return ct(id)}
  _waitCanPlay(gen,maxMs=120){
   const audio=this.audio;
   if(!Number.isFinite(Number(audio.readyState))||audio.readyState>=2)return Promise.resolve();
@@ -799,20 +801,20 @@ class BackgroundAudio {
    let done=false,tid=null;
    const finish=()=>{
     if(done)return;done=true;
-    if(tid!==null){this.clearTimer(tid);tid=null}
+    if(tid!==null){this._clearTimer(tid);tid=null}
     audio.removeEventListener?.('canplay',finish);
     audio.removeEventListener?.('loadeddata',finish);
     resolve();
    };
    audio.addEventListener?.('canplay',finish,{once:true});
    audio.addEventListener?.('loadeddata',finish,{once:true});
-   tid=this.setTimer(finish,maxMs);
+   tid=this._setTimer(finish,maxMs);
   });
  }
  _armFirstPlayRecovery(gen,epoch,seg,startPos,attempt=0){
   this._cancelKick();
   const delay=attempt===0?350:900;
-  this._kickTimer=this.setTimer(()=>{
+  this._kickTimer=this._setTimer(()=>{
    this._kickTimer=null;
    if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted||this.audio.ended)return;
    const cur=Number(this.audio.currentTime)||0;
@@ -821,7 +823,7 @@ class BackgroundAudio {
    this._internalPause=true;
    try{this.audio.pause?.()}catch{}
    const gap=attempt===0?60:120;
-   this._kickSubTimer=this.setTimer(()=>{
+   this._kickSubTimer=this._setTimer(()=>{
     this._kickSubTimer=null;
     this._internalPause=false;
     if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted||this.audio.ended)return;
@@ -915,7 +917,7 @@ class BackgroundAudio {
       playPromise=this.audio.play();
       await playPromise;
      }catch(playErr){
-      if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
+      if(this._internalPause||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
       if(playErr?.name==='NotAllowedError'||isAbortError(playErr)){this._fail(playErr,epoch);return false}
       return this._fallbackToDirect(url,initialSeek);
      }
@@ -1011,7 +1013,7 @@ class BackgroundAudio {
  }
  _notify(){this.onState({wanted:this.wanted,starting:this.starting,buffering:this.buffering,blocked:this.blocked,recoveryNeeded:this.recoveryNeeded})}
  _position(){return this.seekTo??(Number(this.audio.currentTime)||0)}
- _cancelStall(){if(this.stallTimer!==null){this.clearTimer(this.stallTimer);this.stallTimer=null}}
+ _cancelStall(){if(this.stallTimer!==null){this._clearTimer(this.stallTimer);this.stallTimer=null}}
  _stallRecover(epoch){
   if(this._mseActive){
    const seg=this.activeSegment(),cur=Number(this.audio.currentTime)||0;
@@ -1033,7 +1035,7 @@ class BackgroundAudio {
   this.stallPos=Number(audio.currentTime)||0;
   const ready=Number(audio.readyState);
   if(!Number.isFinite(ready)||ready<3){this.buffering=true;this._notify()}
-  this.stallTimer=this.setTimer(()=>{
+  this.stallTimer=this._setTimer(()=>{
    this.stallTimer=null;
    if(epoch!==this.epoch||!this.wanted||this.blocked||audio.ended)return;
    const currentReady=Number(audio.readyState),pos=Number(audio.currentTime)||0;
@@ -1044,7 +1046,7 @@ class BackgroundAudio {
    if(audio.paused&&!audio.error&&audio.networkState!==3){
     let pending;
     try{pending=this.audio.play()}catch(error){this._fail(error,epoch);return}
-    this.stallTimer=this.setTimer(()=>{
+    this.stallTimer=this._setTimer(()=>{
      this.stallTimer=null;
      if(epoch!==this.epoch||!this.wanted||this.blocked||audio.ended)return;
      const r=Number(audio.readyState),cur=Number(audio.currentTime)||0;
@@ -1068,11 +1070,11 @@ class BackgroundAudio {
   },8000);
  }
  _cancelKick(){
-  if(this._kickTimer!==null){this.clearTimer(this._kickTimer);this._kickTimer=null}
-  if(this._kickSubTimer!==null){this.clearTimer(this._kickSubTimer);this._kickSubTimer=null}
+  if(this._kickTimer!==null){this._clearTimer(this._kickTimer);this._kickTimer=null}
+  if(this._kickSubTimer!==null){this._clearTimer(this._kickSubTimer);this._kickSubTimer=null}
   this._internalPause=false;
  }
- _cancelRetry(){if(this.timer!==null){this.clearTimer(this.timer);this.timer=null}this._cancelStall();this._cancelKick()}
+ _cancelRetry(){if(this.timer!==null){this._clearTimer(this.timer);this.timer=null}this._cancelStall();this._cancelKick()}
  _start(replace,position=0){
   const epoch=++this.epoch;this._cancelRetry();this.wanted=true;this.starting=true;this.buffering=false;this.blocked=false;this.recoveryNeeded=false;this.stallPos=Number(this.audio.currentTime)||0;
   if(replace){
@@ -1131,7 +1133,7 @@ class BackgroundAudio {
    this._notify();this.onProblem('No se pudo cargar el audio. Puedes reintentar con Play o elegir otra canción.');return;
   }
   this.retries++;const position=this._position();
-  this.timer=this.setTimer(()=>{this.timer=null;if(epoch!==this.epoch||!this.wanted)return;this._start(true,position)},800*this.retries);
+  this.timer=this._setTimer(()=>{this.timer=null;if(epoch!==this.epoch||!this.wanted)return;this._start(true,position)},800*this.retries);
   this._notify();
  }
  recover(){
