@@ -431,3 +431,24 @@ test('MSE runtime never invokes setTimer or clearTimer with the instance as this
  assert.equal(s.audio.src,'blob:nbc-1');
  s.runtime.pause();
 });
+test('MSE first forward seek past initial ~55s buffer jumps straight to target position instead of snapping back to minute 1',async()=>{
+ const SONG_BYTES=Math.round(3.5*1024*1024);
+ const SONG_SEC=180;
+ const s=setupMse({
+  upcoming:[],
+  fetchMap:{'/media/long.mp3':()=>({ok:true,status:200,arrayBuffer:async()=>makeSyntheticMp3(SONG_BYTES)})},
+  chunkSecPerByte:SONG_SEC/SONG_BYTES
+ });
+ await s.runtime.select('/media/long.mp3',{id:'long',queueIndex:0});
+ await flush();
+ const segBefore=s.runtime.activeSegment();
+ segBefore.duration=SONG_SEC;
+ segBefore.end=segBefore.start+SONG_SEC;
+ segBefore.index={duration:SONG_SEC,validBytes:SONG_BYTES,checkpoints:[{time:0,offset:0},{time:148,offset:Math.floor(SONG_BYTES*(148/SONG_SEC))}]};
+ s.runtime.seek(150);
+ await flush();
+ assert.equal(s.audio.src,'blob:nbc-1');
+ const pos=s.runtime.getPosition();
+ assert.ok(pos>=148&&pos<=152,`expected ~150s, got ${pos}`);
+ assert.ok(s.runtime.getDuration()>=170);
+});

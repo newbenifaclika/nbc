@@ -67,18 +67,18 @@ function sliceFrameAligned(bytes,offset,targetBytes,isMpeg){
  return {chunk:bytes.subarray(offset,pos),nextOffset:pos};
 }
 function byteOffsetForTime(index,seconds,totalBytes){
- if(!index||!index.duration||seconds<=0)return 0;
+ if(!index||!index.duration||seconds<=0)return {offset:0,time:0};
  const clamped=Math.max(0,Math.min(index.duration,seconds));
  const cps=index.checkpoints;
  if(cps&&cps.length){
-  let chosen=cps[0].offset;
+  let chosen=cps[0];
   for(let i=0;i<cps.length;i++){
-   if(cps[i].time<=clamped)chosen=cps[i].offset;
+   if(cps[i].time<=clamped)chosen=cps[i];
    else break;
   }
-  return Math.max(0,Math.min(totalBytes-1,chosen));
+  return {offset:Math.max(0,Math.min(totalBytes-1,chosen.offset)),time:chosen.time};
  }
- return Math.max(0,Math.min(totalBytes-1,Math.floor(totalBytes*(clamped/index.duration))));
+ return {offset:Math.max(0,Math.min(totalBytes-1,Math.floor(totalBytes*(clamped/index.duration)))),time:clamped};
 }
 function stripMp3Metadata(arrayBuffer){
  const bytes=arrayBuffer instanceof Uint8Array?arrayBuffer:new Uint8Array(arrayBuffer);
@@ -295,7 +295,7 @@ class BackgroundAudio {
    const bufStart=b?.length?b.start(0):0;
    const bufEnd=b?.length?b.end(b.length-1):seg.end;
    if(b?.length&&(absTarget<bufStart-0.05||absTarget>bufEnd-0.1)){
-    this._selectMse(seg.url,{id:seg.id,queueIndex:seg.queueIndex},rel,seg.bytes||null);
+    this._selectMse(seg.url,{id:seg.id,queueIndex:seg.queueIndex},rel,seg.bytes||null,{autoPlay:this.wanted});
     return;
    }
    const range=this._bufferedRangeContaining(this._sb,absTarget+0.05)||this._bufferedRangeContaining(this._sb,seg.start+0.05);
@@ -841,32 +841,38 @@ class BackgroundAudio {
    },gap);
   },delay);
  }
- _selectMse(url,meta,initialSeek=0,reusedBytes=null){
+ _selectMse(url,meta,initialSeek=0,reusedBytes=null,{autoPlay=true}={}){
   const epoch=++this.epoch;
   this._cancelRetry();
   this.clearPrefetch();
-  this.wanted=true;
+  this.wanted=Boolean(autoPlay);
   this.blocked=false;
   this.recoveryNeeded=false;
-  // Fast path: requested track is already buffered in the active MediaSource.
-  if(this._mseActive&&this._mse?.readyState==='open'&&this._segments.length){
+  // Fast path: requested track position is already buffered in the active MediaSource.
+  if(!reusedBytes&&this._mseActive&&this._mse?.readyState==='open'&&this._segments.length){
    const hitIdx=this._findBufferedSegment(url,meta);
    if(hitIdx>=0){
     const seg=this._segments[hitIdx];
-    if(meta?.queueIndex!==undefined&&meta?.queueIndex!==null)seg.queueIndex=meta.queueIndex;
-    this._activeIndex=hitIdx;
-    this.starting=false;
-    this.buffering=false;
-    const targetTime=seg.start+Math.max(0.01,Math.min(initialSeek,Math.max(0.01,seg.duration-0.1)));
-    try{this.audio.currentTime=targetTime}catch{}
-    this.stallPos=targetTime;
-    let pending;
-    try{pending=this.audio.paused?this.audio.play():Promise.resolve()}catch(err){this._fail(err,epoch);return Promise.resolve(false)}
-    this._notify();
-    this.onMetadata();
-    this._evictOldSegments(this._mseGen);
-    this._fillAhead(this._mseGen);
-    return Promise.resolve(pending).then(()=>epoch===this.epoch&&this.wanted,error=>{this._fail(error,epoch);return false});
+    const wantRel=Math.max(0,Math.min(initialSeek,Math.max(0,seg.duration-0.1)));
+    const wantAbs=seg.start+wantRel;
+    const b=this._sb?.buffered;
+    const posBuffered=!b?.length||(wantAbs>=b.start(0)-0.05&&wantAbs<=b.end(b.length-1)-0.1);
+    if(posBuffered){
+     if(meta?.queueIndex!==undefined&&meta?.queueIndex!==null)seg.queueIndex=meta.queueIndex;
+     this._activeIndex=hitIdx;
+     this.starting=false;
+     this.buffering=false;
+     const targetTime=seg.start+Math.max(0.01,wantRel);
+     try{this.audio.currentTime=targetTime}catch{}
+     this.stallPos=targetTime;
+     let pending;
+     try{pending=(autoPlay&&this.audio.paused)?this.audio.play():Promise.resolve()}catch(err){this._fail(err,epoch);return Promise.resolve(false)}
+     this._notify();
+     this.onMetadata();
+     this._evictOldSegments(this._mseGen);
+     this._fillAhead(this._mseGen);
+     return Promise.resolve(pending).then(()=>epoch===this.epoch&&(!autoPlay||this.wanted),error=>{this._fail(error,epoch);return false});
+    }
    }
   }
   this.starting=true;
@@ -890,10 +896,11 @@ class BackgroundAudio {
      if(this._selectAbort===ctrl)this._selectAbort=null;
      if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
      const index=indexMp3(bytes);
-     const startByteOffset=initialSeek>0?byteOffsetForTime(index,initialSeek,bytes.byteLength):0;
+     const seekPos=initialSeek>0?byteOffsetForTime(index,initialSeek,bytes.byteLength):{offset:0,time:0};
+     const startByteOffset=seekPos.offset;
      const res=await this._enqueueOp(gen,sb=>this._appendInitialChunks(sb,bytes,index,startByteOffset,0));
      if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
-     const segStart=res.actualStart-(startByteOffset>0?initialSeek:0);
+     const segStart=res.actualStart-(startByteOffset>0?seekPos.time:0);
      const estDur=res.complete?res.bufferedDuration:(index.duration>0?index.duration:res.bufferedDuration);
      const segEnd=res.complete?res.actualEnd:segStart+estDur;
      const seg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:segStart,end:segEnd,duration:Math.max(0.1,segEnd-segStart),bytes,byteOffset:res.byteOffset,index,complete:res.complete};
@@ -952,9 +959,10 @@ class BackgroundAudio {
    try{
     const bytes=reusedBytes&&reusedBytes.byteLength?reusedBytes:await this._fetchMp3Bytes(url,ctrl?.signal);
     if(this._selectAbort===ctrl)this._selectAbort=null;
-    if(gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
+    if(gen!==this._mseGen||epoch!==this.epoch||(autoPlay&&!this.wanted))return false;
     const index=indexMp3(bytes);
-    const startByteOffset=initialSeek>0?byteOffsetForTime(index,initialSeek,bytes.byteLength):0;
+    const seekPos=initialSeek>0?byteOffsetForTime(index,initialSeek,bytes.byteLength):{offset:0,time:0};
+    const startByteOffset=seekPos.offset;
     const res=await this._enqueueOp(gen,async sb=>{
      const cur=Number(this.audio.currentTime)||0;
      const bufEnd=this._bufferedEnd(sb);
@@ -967,17 +975,18 @@ class BackgroundAudio {
      const appendAt=Math.max(this._bufferedEnd(sb),cur+1.0);
      return this._appendInitialChunks(sb,bytes,index,startByteOffset,appendAt);
     });
-    if(!res||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
-    const segStart=res.actualStart-(startByteOffset>0?initialSeek:0);
+    if(!res||gen!==this._mseGen||epoch!==this.epoch||(autoPlay&&!this.wanted))return false;
+    const segStart=res.actualStart-(startByteOffset>0?seekPos.time:0);
     const estDur=res.complete?res.bufferedDuration:(index.duration>0?index.duration:res.bufferedDuration);
     const segEnd=res.complete?res.actualEnd:segStart+estDur;
     const newSeg={id:meta?.id||url,url,queueIndex:meta?.queueIndex??null,start:segStart,end:segEnd,duration:Math.max(0.1,segEnd-segStart),bytes,byteOffset:res.byteOffset,index,complete:res.complete};
     this._segments=[newSeg];
     this._activeIndex=0;
-    const targetTime=startByteOffset>0?(res.actualStart+0.02):(res.actualStart+Math.max(0.01,Math.min(initialSeek,Math.max(0.01,res.bufferedDuration-0.1))));
+    const desiredOff=startByteOffset>0?Math.max(0.02,initialSeek-seekPos.time):Math.max(0.01,initialSeek);
+    const targetTime=res.actualStart+Math.min(desiredOff,Math.max(0.02,res.bufferedDuration-0.1));
     try{this.audio.currentTime=targetTime}catch{}
     this.stallPos=targetTime;
-    if(this.audio.paused){
+    if(autoPlay&&this.audio.paused){
      try{await this.audio.play()}catch(err){this._fail(err,epoch);return false}
     }
     this.starting=false;
@@ -995,8 +1004,8 @@ class BackgroundAudio {
       }
      }).catch(()=>{});
     }
-    this._fillAhead(gen);
-    return epoch===this.epoch&&this.wanted;
+    if(autoPlay)this._fillAhead(gen);
+    return epoch===this.epoch&&(!autoPlay||this.wanted);
    }catch(err){
     if(this._selectAbort===ctrl)this._selectAbort=null;
     if(isAbortError(err)||gen!==this._mseGen||epoch!==this.epoch||!this.wanted)return false;
