@@ -37,7 +37,7 @@ function randomSequence(ids,previous=null,random=Math.random){
 function shuffle(state,random=Math.random){
  const next=Math.max(0,state.pos+1),past=state.queue.slice(0,next);
  let boundary=next;
- if(state.source?.type==='favorites'&&next<state.primaryLength){
+ if(['favorites','album','artist','playlist','top10'].includes(state.source?.type)&&next<state.primaryLength){
   boundary=state.primaryLength;
   past.push(...randomSequence(state.queue.slice(next,boundary),past.at(-1),random));
   state.primaryLength=past.length;
