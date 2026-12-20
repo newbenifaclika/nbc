@@ -368,11 +368,11 @@ test('MSE Case 2 jump records real buffered start and seek(0) stays inside buffe
  s.runtime.seek(0);
  assert.ok(s.audio.currentTime>=rangeStart+0.019);
 });
-test('continuous MSE plays 6 consecutive 3.5 MB songs under a 10 MB quota without changing audio.src',async()=>{
+test('continuous MSE rolling 55s chunk feeder plays 10 consecutive 3.5 MB songs under a 3 MB quota without changing audio.src',async()=>{
  const SONG_BYTES=Math.round(3.5*1024*1024);
- const QUOTA_BYTES=10*1024*1024;
+ const QUOTA_BYTES=3*1024*1024;
  const SONG_SEC=180;
- const songs=['t1','t2','t3','t4','t5','t6'].map((id,i)=>({id,url:`/media/${id}.mp3`,queueIndex:i}));
+ const songs=['t1','t2','t3','t4','t5','t6','t7','t8','t9','t10'].map((id,i)=>({id,url:`/media/${id}.mp3`,queueIndex:i}));
  const fetchMap={};
  for(const song of songs){
   fetchMap[song.url]=()=>({ok:true,status:200,arrayBuffer:async()=>makeSyntheticMp3(SONG_BYTES)});
@@ -381,17 +381,20 @@ test('continuous MSE plays 6 consecutive 3.5 MB songs under a 10 MB quota withou
  await s.runtime.select(songs[0].url,songs[0]);
  await flush();
  assert.equal(s.audio.src,'blob:nbc-1');
- for(let i=1;i<songs.length;i++){
+ for(let i=0;i<songs.length;i++){
   s.setUpcoming(songs.slice(i+1,i+3));
-  s.audio.currentTime=i*SONG_SEC+45;
-  s.audio.emit('timeupdate');
-  await flush();
-  assert.equal(s.changes.at(-1)?.id,songs[i].id);
-  assert.equal(s.audio.src,'blob:nbc-1');
-  assert.ok(s.getMaxLiveBytes()<=QUOTA_BYTES);
+  for(const offset of [30,60,90,120,150,180]){
+   const t=i*SONG_SEC+offset;
+   if(i===songs.length-1&&offset===180)continue;
+   s.audio.currentTime=t;
+   s.audio.emit('timeupdate');
+   await flush();
+   assert.equal(s.audio.src,'blob:nbc-1');
+   assert.ok(s.getMaxLiveBytes()<=QUOTA_BYTES,`live bytes ${s.getMaxLiveBytes()} exceeded ${QUOTA_BYTES}`);
+  }
  }
- assert.deepEqual(s.changes.map(c=>c.id),['t2','t3','t4','t5','t6']);
- assert.ok(s.removes.length>=1);
+ assert.deepEqual(s.changes.map(c=>c.id),['t2','t3','t4','t5','t6','t7','t8','t9','t10']);
+ assert.ok(s.removes.length>=10);
  assert.ok(s.getMaxLiveBytes()<=QUOTA_BYTES);
 });
 test('seeking to an evicted start of the current MSE segment re-appends cleanly without changing audio.src',async()=>{
@@ -399,14 +402,14 @@ test('seeking to an evicted start of the current MSE segment re-appends cleanly 
  await s.runtime.select('/media/t1.mp3',{id:'t1',queueIndex:0});
  await flush();
  const sb=s.getSb();
- const fetchBefore=s.fetched.length;
+ const appendsBefore=s.appends.length;
  sb.remove(0,60);
  await flush();
  s.audio.currentTime=80;
  s.runtime.seek(0);
  await flush();
  assert.equal(s.audio.src,'blob:nbc-1');
- assert.ok(s.fetched.length>fetchBefore);
+ assert.ok(s.appends.length>appendsBefore);
  assert.equal(s.runtime.activeSegment().id,'t1');
  assert.ok(s.audio.currentTime>=s.runtime.activeSegment().start);
 });
