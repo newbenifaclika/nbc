@@ -681,16 +681,22 @@ async function updateAlbum(request, env, id) {
     env.DB.prepare(`UPDATE albums SET title=?,cover_key=?,updated_at=datetime('now') WHERE id=?`).bind(title, coverKey, id),
   ];
 
+  const replacedAudioKeys = [];
   for (const row of existing) {
     const tid = String(row.id || '');
     if (!oldById.has(tid) || removeIds.has(tid)) continue;
+    const oldTrack = oldById.get(tid);
     const trackTitle = cleanText(row.title, 120);
     const artists = validateArtists(row.artists, allowedArtists);
     const number = Math.max(1, Math.min(999, Number(row.track_number) || 1));
     if (!trackTitle || !artists.length) return json({ error: 'Todas las canciones necesitan título y artista.' }, 400);
-    statements.push(env.DB.prepare(`UPDATE tracks SET title=?,track_number=?,updated_at=datetime('now') WHERE id=? AND album_id=?`).bind(trackTitle, number, tid, id));
+    const audioKey = row.audio_key ? cleanKey(row.audio_key) : oldTrack.audio_key;
+    if (row.audio_key && !audioKey) return json({ error: 'Audio no válido.' }, 400);
+    const duration = row.duration_seconds == null ? oldTrack.duration_seconds : cleanDuration(row.duration_seconds);
+    statements.push(env.DB.prepare(`UPDATE tracks SET title=?,track_number=?,audio_key=?,duration_seconds=?,updated_at=datetime('now') WHERE id=? AND album_id=?`).bind(trackTitle, number, audioKey, duration, tid, id));
     statements.push(env.DB.prepare(`DELETE FROM track_artists WHERE track_id=?`).bind(tid));
     statements.push(...artistInsertStatements(env, tid, artists));
+    if (oldTrack.audio_key && oldTrack.audio_key !== audioKey) replacedAudioKeys.push(oldTrack.audio_key);
   }
 
   const addedIds = [];
@@ -718,6 +724,7 @@ async function updateAlbum(request, env, id) {
   }
 
   await env.DB.batch(statements);
+  for (const oldKey of replacedAudioKeys) await deleteIfUnused(env, oldKey);
   for (const tid of removeIds) {
     const t = oldById.get(tid);
     if (t) await deleteIfUnused(env, t.audio_key);

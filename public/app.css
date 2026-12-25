@@ -2616,3 +2616,77 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
 @media (prefers-reduced-motion: reduce) {
   *, *:before, *:after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Sleep Timer & Album Track Audio Replacement */
+#sleepTimerModal { z-index: 170; }
+.sleep-timer-btn small { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sleep-timer-modal { width: min(440px, 100%); }
+.sleep-timer-live {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(var(--accent-rgb), 0.38);
+  border-radius: 14px;
+  background: rgba(var(--accent-rgb), 0.14);
+}
+.sleep-timer-live small { display: block; color: var(--muted); font-size: var(--text-xs); margin-bottom: 2px; }
+.sleep-timer-live strong { font-size: 1.35rem; color: var(--accent-bright); font-variant-numeric: tabular-nums; }
+.sleep-timer-live-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.sleep-timer-live-actions button { min-height: 36px; padding: 6px 12px; font-size: var(--text-xs); }
+.sleep-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.sleep-custom {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel2);
+}
+.sleep-custom-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sleep-custom-head strong { color: var(--accent-bright); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.sleep-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sleep-round-toggle { align-items: flex-start; }
+
+.album-replace-audio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel2);
+}
+.album-replace-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.album-replace-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#trackAudioClearBtn { justify-self: flex-start; margin-top: 4px; }
+
+@media (max-width: 760px) {
+  .now-controls { gap: clamp(4px, 2vw, 14px); }
+  .now-controls .mode-btn { width: 38px; min-height: 38px; }
+}
+@media (max-width: 390px) {
+  .now-controls .big { width: 42px; height: 42px; }
+  .now-controls .mode-btn { width: 36px; }
+}
