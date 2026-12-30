@@ -8,11 +8,28 @@ const INITIAL_ARTISTS = ['Neggoneko', 'erizo eskizo', 'xAMMO', 'TGT', 'Perrancos
 const ARTIST_CATALOG_KEY = 'artists_catalog_initialized';
 const artistSeeds = new WeakMap();
 const dailyPlaysReady = new WeakMap();
+const PLAY_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Madrid',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+function formatMadridDay(date) {
+  try {
+    const parts = PLAY_DAY_FORMATTER.formatToParts(date);
+    const y = parts.find(p => p.type === 'year')?.value;
+    const m = parts.find(p => p.type === 'month')?.value;
+    const d = parts.find(p => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {}
+  return date.toISOString().slice(0, 10);
+}
 function todayKey() {
-  return new Date().toISOString().slice(0, 10);
+  return formatMadridDay(new Date());
 }
 function dayKeyOffset(daysAgo = 0) {
-  return new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+  const [y, m, d] = todayKey().split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - daysAgo)).toISOString().slice(0, 10);
 }
 function ensureDailyPlays(env) {
   let ready = dailyPlaysReady.get(env.DB);
