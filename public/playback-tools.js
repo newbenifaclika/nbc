@@ -55,7 +55,7 @@ function reconcile(state,exists){
 function metadata(track,album,cover,origin){
  if(!track)return null;
  const src=new URL(cover||'/icons/app-512.png',origin).href;
- const ext=new URL(src).pathname.split('.').pop().toLowerCase(),type=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',svg:'image/svg+xml',avif:'image/avif'})[ext];
+ const ext=new URL(src).pathname.split('.').pop().toLowerCase(),type=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml',avif:'image/avif'})[ext];
  const art={src};if(type)art.type=type;if(!cover)art.sizes='512x512';
  return{title:track.title,artist:(track.artists||[]).join(' × '),album:album?.title||'New BenifaClika',artwork:[art]};
 }

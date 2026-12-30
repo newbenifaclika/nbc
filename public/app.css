@@ -2183,6 +2183,8 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   overflow: hidden;
 }
 .top-daily-section .section-head { margin-bottom: 0; flex-wrap: wrap; row-gap: 10px; }
+.top-daily-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.top-period-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .top-daily-section h3 { margin: 0; font-size: 1.05rem; }
 .top-daily-section .section-head p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
 .top-daily-strip {
@@ -2528,6 +2530,8 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   .form footer { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
   .form footer > * { width: 100%; }
   .top-daily-section { padding: 12px; }
+  .top-daily-actions { width: 100%; justify-content: space-between; }
+  .top-period-chips .chip { padding: 6px 11px; font-size: 12px; }
   .top-daily-strip { grid-auto-columns: clamp(134px, 40vw, 158px); gap: 9px; }
   .songs-toolbar-top { align-items: stretch; }
   .artist-filter-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }

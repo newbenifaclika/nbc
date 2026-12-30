@@ -70,7 +70,7 @@
     <section id="view-songs" class="view">
       <div class="section-head page-head"><div><h2>Canciones</h2><p id="songsCount"></p></div></div>
       <section id="songsTopDailySection" class="top-daily-section" hidden>
-        <div class="section-head"><div><h3>Top 10 más escuchadas hoy</h3><p id="songsTopDailyMeta">Lo más sonado del día</p></div><button id="playTopDailyBtn" class="primary-action" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>Reproducir Top 10</button></div>
+        <div class="section-head"><div><h3 id="songsTopDailyTitle">Top 10 más escuchadas hoy</h3><p id="songsTopDailyMeta">Lo más sonado del día</p></div><div class="top-daily-actions"><div id="songsTopPeriodTabs" class="filter-chips top-period-chips" role="tablist" aria-label="Periodo del Top 10"><button type="button" class="chip active" role="tab" aria-selected="true" data-top-period="day">Hoy</button><button type="button" class="chip" role="tab" aria-selected="false" data-top-period="week">Semanal</button><button type="button" class="chip" role="tab" aria-selected="false" data-top-period="month">Mensual</button></div><button id="playTopDailyBtn" class="primary-action" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>Reproducir Top 10</button></div></div>
         <div id="songsTopDaily" class="top-daily-strip" aria-label="Top 10 más escuchadas hoy"></div>
       </section>
       <div class="songs-toolbar">
@@ -170,7 +170,7 @@
                 <div class="cover-upload-info">
                   <small id="batchSharedCoverSummary">Sin portada compartida</small>
                   <div class="cover-upload-actions">
-                    <label class="secondary cover-pick-btn">Elegir portada<input id="batchSharedCover" type="file" accept="image/*" hidden></label>
+                    <label class="secondary cover-pick-btn">Elegir portada<input id="batchSharedCover" type="file" accept="image/*,.gif" hidden></label>
                     <button type="button" id="batchSharedCoverClear" class="text-btn" hidden>Quitar</button>
                   </div>
                 </div>
@@ -178,7 +178,7 @@
             </div>
           </div>
 
-          <input id="batchRowCoverInput" type="file" accept="image/*" hidden>
+          <input id="batchRowCoverInput" type="file" accept="image/*,.gif" hidden>
           <div id="batchRows" class="batch-list"></div>
 
           <div id="batchProgress" class="upload-progress" role="status" aria-live="polite">
@@ -214,7 +214,7 @@
                 <div class="cover-upload-info">
                   <small id="albumCoverSummary">Selecciona una portada</small>
                   <div class="cover-upload-actions">
-                    <label class="secondary cover-pick-btn">Elegir portada<input id="albumCover" type="file" accept="image/*" hidden></label>
+                    <label class="secondary cover-pick-btn">Elegir portada<input id="albumCover" type="file" accept="image/*,.gif" hidden></label>
                   </div>
                 </div>
               </div>
@@ -294,7 +294,7 @@
               <label>Nombre artístico<input id="profileName" maxlength="80" required autocomplete="off"></label>
               <small class="artist-name-help">Al cambiar el nombre, se actualizará en sus canciones y colaboraciones.</small>
               <div id="profilePreview" class="profile-preview">NBC</div>
-              <label>Foto<input id="profilePhoto" type="file" accept="image/*"></label>
+              <label>Foto<input id="profilePhoto" type="file" accept="image/*,.gif"></label>
               <label>Biografía<textarea id="profileBio" rows="4" maxlength="800"></textarea></label>
               <div id="profileStatus" class="status"></div>
               <footer>
@@ -447,7 +447,7 @@
 
 <div id="loginModal" class="modal-backdrop"><div class="modal login-modal"><header><div><h3>Clika For Artists</h3><p>Acceso privado para gestionar la biblioteca.</p></div><button data-modal-close="loginModal" class="x-btn" aria-label="Cerrar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><form id="loginForm" class="form"><label>Contraseña<input id="loginPassword" type="password" required autocomplete="current-password"></label><div id="loginStatus" class="status"></div><footer><button type="button" data-modal-close="loginModal" class="secondary">Cancelar</button><button class="primary">Entrar</button></footer></form></div></div>
 
-<div id="trackModal" class="modal-backdrop"><div class="modal wide editor-modal"><header><div><h3 id="trackModalTitle">Añadir tema</h3><p id="trackModalSubtitle">La fecha de publicación se conserva automáticamente.</p></div><button data-modal-close="trackModal" class="x-btn" aria-label="Cerrar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><form id="trackForm" class="form"><input id="trackId" type="hidden"><label>Título<input id="trackTitle" maxlength="120" required></label><fieldset><legend>Artistas / colaboradores</legend><div id="trackArtists" class="artist-picker"></div></fieldset><div class="two-col"><div class="field-stack"><span class="theme-label">Audio</span><div id="trackAudioDropzone" class="audio-dropzone compact-dropzone" tabindex="0"><strong><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M5 16v3h14v-3"/></svg><span>Arrastra un audio</span></strong><small id="trackAudioSummary">Selecciona un archivo</small><input id="trackAudio" type="file" accept="audio/*,.mp3,.mpeg,.m4a,.wav,.ogg"></div><button type="button" id="trackAudioClearBtn" class="text-btn" hidden>Quitar audio nuevo</button></div><div id="trackCoverLabel" class="field-stack"><span class="theme-label">Portada</span><div class="cover-upload-card"><div id="trackCoverPreview" class="cover-preview-box">NBC</div><div class="cover-upload-info"><small>Opcional para sencillos</small><div class="cover-upload-actions"><label class="secondary cover-pick-btn">Elegir portada<input id="trackCover" type="file" accept="image/*" hidden></label><button type="button" id="trackCoverClearBtn" class="text-btn" hidden>Quitar portada</button></div></div></div></div></div><div id="trackUploadProgress" class="upload-progress" role="status" aria-live="polite"><div><span id="trackProgressText">Preparado</span><span id="trackProgressPct">0%</span></div><i><b id="trackProgressBar"></b></i></div><div id="trackStatus" class="status"></div><footer><button type="button" data-modal-close="trackModal" class="secondary">Cancelar</button><button id="saveTrackBtn" class="primary">Guardar tema</button></footer></form></div></div>
+<div id="trackModal" class="modal-backdrop"><div class="modal wide editor-modal"><header><div><h3 id="trackModalTitle">Añadir tema</h3><p id="trackModalSubtitle">La fecha de publicación se conserva automáticamente.</p></div><button data-modal-close="trackModal" class="x-btn" aria-label="Cerrar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><form id="trackForm" class="form"><input id="trackId" type="hidden"><label>Título<input id="trackTitle" maxlength="120" required></label><fieldset><legend>Artistas / colaboradores</legend><div id="trackArtists" class="artist-picker"></div></fieldset><div class="two-col"><div class="field-stack"><span class="theme-label">Audio</span><div id="trackAudioDropzone" class="audio-dropzone compact-dropzone" tabindex="0"><strong><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M5 16v3h14v-3"/></svg><span>Arrastra un audio</span></strong><small id="trackAudioSummary">Selecciona un archivo</small><input id="trackAudio" type="file" accept="audio/*,.mp3,.mpeg,.m4a,.wav,.ogg"></div><button type="button" id="trackAudioClearBtn" class="text-btn" hidden>Quitar audio nuevo</button></div><div id="trackCoverLabel" class="field-stack"><span class="theme-label">Portada</span><div class="cover-upload-card"><div id="trackCoverPreview" class="cover-preview-box">NBC</div><div class="cover-upload-info"><small>Opcional para sencillos · Admite GIF</small><div class="cover-upload-actions"><label class="secondary cover-pick-btn">Elegir portada<input id="trackCover" type="file" accept="image/*,.gif" hidden></label><button type="button" id="trackCoverClearBtn" class="text-btn" hidden>Quitar portada</button></div></div></div></div></div><div id="trackUploadProgress" class="upload-progress" role="status" aria-live="polite"><div><span id="trackProgressText">Preparado</span><span id="trackProgressPct">0%</span></div><i><b id="trackProgressBar"></b></i></div><div id="trackStatus" class="status"></div><footer><button type="button" data-modal-close="trackModal" class="secondary">Cancelar</button><button id="saveTrackBtn" class="primary">Guardar tema</button></footer></form></div></div>
 
 <div id="siteMessagesModal" class="modal-backdrop"><div class="modal xwide editor-modal"><header><div><h3>Textos de la web</h3><p>Añade varios textos por franja horaria (mañana, tarde, noche) o aleatorios al recargar.</p></div><button data-modal-close="siteMessagesModal" class="x-btn" aria-label="Cerrar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><form id="siteMessagesForm" class="form"><div class="two-col"><label>Subtítulo superior<input id="msgTopSubtitle" maxlength="100" required></label><label class="theme-toggle" style="align-self:end"><input id="msgBannerVisible" type="checkbox" checked><span><strong>Mostrar aviso en portada</strong><small>Oculta o muestra el banner superior.</small></span></label></div><div class="msg-variant-section"><div class="msg-variant-head"><strong>Títulos de portada</strong><button type="button" id="addHeroVariantBtn" class="secondary">+ Añadir título</button></div><div id="heroVariantsList" class="msg-variants-list"></div></div><div class="msg-variant-section"><div class="msg-variant-head"><strong>Mensajes del aviso</strong><button type="button" id="addBannerVariantBtn" class="secondary">+ Añadir aviso</button></div><div id="bannerVariantsList" class="msg-variants-list"></div></div><div id="siteMessagesStatus" class="status"></div><footer><button type="button" data-modal-close="siteMessagesModal" class="secondary">Cancelar</button><button class="primary">Guardar textos</button></footer></form></div></div>
 

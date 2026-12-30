@@ -11,6 +11,9 @@ const dailyPlaysReady = new WeakMap();
 function todayKey() {
   return new Date().toISOString().slice(0, 10);
 }
+function dayKeyOffset(daysAgo = 0) {
+  return new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+}
 function ensureDailyPlays(env) {
   let ready = dailyPlaysReady.get(env.DB);
   if (!ready) {
@@ -242,7 +245,9 @@ async function bootstrap(env) {
   await ensureArtists(env);
   await ensureDailyPlays(env).catch(() => {});
   const day = todayKey();
-  const [trackResult, albumResult, artistResult, settingsResult, dailyResult] = await Promise.all([
+  const weekStart = dayKeyOffset(6);
+  const monthStart = dayKeyOffset(29);
+  const [trackResult, albumResult, artistResult, settingsResult, dailyResult, weeklyResult, monthlyResult] = await Promise.all([
     env.DB.prepare(`
       SELECT t.id, t.title, t.album_id, t.track_number, t.duration_seconds,
              t.audio_key, t.cover_key, t.created_at, t.updated_at,
@@ -255,6 +260,8 @@ async function bootstrap(env) {
     env.DB.prepare(`SELECT name, photo_key, bio, sort_order FROM artists ORDER BY sort_order, name`).all(),
     env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN ('site_messages','track_boosts')`).all().catch(() => ({ results: [] })),
     env.DB.prepare(`SELECT track_id, plays FROM daily_plays WHERE day_key=? ORDER BY plays DESC LIMIT 100`).bind(day).all().catch(() => ({ results: [] })),
+    env.DB.prepare(`SELECT track_id, SUM(plays) AS plays FROM daily_plays WHERE day_key>=? GROUP BY track_id ORDER BY plays DESC LIMIT 100`).bind(weekStart).all().catch(() => ({ results: [] })),
+    env.DB.prepare(`SELECT track_id, SUM(plays) AS plays FROM daily_plays WHERE day_key>=? GROUP BY track_id ORDER BY plays DESC LIMIT 100`).bind(monthStart).all().catch(() => ({ results: [] })),
   ]);
 
   const map = new Map();
@@ -292,6 +299,8 @@ async function bootstrap(env) {
     artists: artistResult.results || [],
     settings: { messages, track_boosts: trackBoosts },
     daily_plays: (dailyResult?.results || []).map(r => ({ track_id: r.track_id, plays: Number(r.plays || 0) })),
+    weekly_plays: (weeklyResult?.results || []).map(r => ({ track_id: r.track_id, plays: Number(r.plays || 0) })),
+    monthly_plays: (monthlyResult?.results || []).map(r => ({ track_id: r.track_id, plays: Number(r.plays || 0) })),
   }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -330,11 +339,12 @@ async function uploadFile(request, env, url) {
   if (!Number.isFinite(fileSize) || fileSize <= 0) return json({ error: 'No se pudo determinar el tamaño del archivo.' }, 400);
   if (fileSize > MAX_UPLOAD_BYTES) return json({ error: 'El archivo supera el máximo de 95 MB.' }, 413);
 
-  const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
+  const original = sanitizeFilename(url.searchParams.get('name') || 'file');
+  let contentType = request.headers.get('Content-Type') || 'application/octet-stream';
+  if (kind !== 'audio' && contentType === 'application/octet-stream' && /\.gif$/i.test(original)) contentType = 'image/gif';
   if (kind === 'audio' && !contentType.startsWith('audio/')) return json({ error: 'El archivo no parece ser audio.' }, 415);
   if (kind !== 'audio' && !contentType.startsWith('image/')) return json({ error: 'El archivo no parece ser una imagen.' }, 415);
 
-  const original = sanitizeFilename(url.searchParams.get('name') || 'file');
   const ext = extensionFromName(original, contentType);
   const prefix = kind === 'audio' ? 'audio' : kind === 'artist' ? 'artists' : 'covers';
   const uploadId = url.searchParams.get('upload_id');
@@ -402,6 +412,7 @@ function mimeFromKey(key) {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.png': 'image/png',
+    '.gif': 'image/gif',
   }[ext] || '';
 }
 
@@ -952,7 +963,7 @@ function sanitizeFilename(name) {
 function extensionFromName(name, type) {
   const match = String(name).match(/(\.[a-zA-Z0-9]{1,6})$/);
   if (match) return match[1].toLowerCase();
-  const map = { 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/ogg': '.ogg', 'audio/wav': '.wav', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+  const map = { 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/ogg': '.ogg', 'audio/wav': '.wav', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
   return map[type] || '';
 }
 function safeDecode(value) {
